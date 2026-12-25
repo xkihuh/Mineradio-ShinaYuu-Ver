@@ -1,0 +1,79 @@
+name: Package Studio 3D for Windows
+on:
+  push:
+    branches: [release/studio-2.2.3]
+permissions:
+  contents: read
+jobs:
+  package:
+    if: github.repository == 'xkihuh/Mineradio-ShinaYuu-Ver'
+    runs-on: windows-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 2d1a445a9fce3aae5fc20f20b691874f7cdf73d5
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Prepare the 2.2.3 resource update
+        shell: bash
+        run: |
+          set -eu
+          git config core.autocrlf false
+          git checkout-index --all --force
+          npm ci --ignore-scripts --no-audit --no-fund
+          npm run prepare:renderer
+          node --test tests/shinayuu2-manual-lyrics-clock.test.js tests/shinayuu2-queue-automix-ownership.test.js tests/shinayuu2-visual-sleep.test.js
+          git fetch --depth=1 origin b358ed10c5bb0e7a7483e69eb59250508be49569
+          mkdir previous
+          git archive b358ed10c5bb0e7a7483e69eb59250508be49569 | tar -x -C previous
+          node tools/build-update-patch.js --from-dir previous --from-version 2.2.2
+      - name: Check the signed v2.2.2 runtime and install updated application files
+        shell: pwsh
+        run: |
+          Invoke-WebRequest -Uri 'https://github.com/xkihuh/Mineradio-ShinaYuu-Ver/releases/download/v2.2.2/win-unpacked.zip' -OutFile runtime.zip
+          if ((Get-FileHash runtime.zip).Hash -ne 'e1fb669067ede085dddb1535de44033ec925153e0f050b7d6fb5f7fae960bf74') { throw 'Runtime hash mismatch' }
+          7z x runtime.zip -odist -bso0
+          python -m pip install castlabs-evs==1.3.4
+          if ($LASTEXITCODE) { throw 'Missing EVS verifier' }
+          $root = 'dist/win-unpacked/resources/app'
+          $patch = Get-Content 'dist/updates/ShinaYuu-Music-2.2.2-to-2.2.3.patch.json' -Raw | ConvertFrom-Json
+          foreach ($entry in $patch.files) {
+            $f = $entry.path
+            if ($f -in 'package.json','package-lock.json') { continue }
+            if (($f -notlike 'public/*' -and $f -ne 'server.js') -or ($f -match '\.\.')) { throw 'Unexpected resource path' }
+            New-Item (Split-Path "$root/$f") -ItemType Directory -Force | Out-Null
+            Copy-Item $f "$root/$f" -Force
+          }
+          node -e "const fs=require('fs'),p='./$root/package.json',old=require(p),next=require('./package.json');require('assert').deepStrictEqual(old.dependencies,next.dependencies);for(const k of Object.keys(old))old[k]=next[k]??old[k];fs.writeFileSync(p,JSON.stringify(old,null,2));"
+          if ($LASTEXITCODE) { throw 'Version mismatch' }
+          python -m castlabs_evs.vmp verify-pkg dist/win-unpacked
+          if ($LASTEXITCODE) { throw 'EVS verification failed' }
+      - name: Build and verify NSIS
+        run: npm run installer:win:prepackaged
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-2.2.3
+          path: |
+            dist/*Setup.exe*
+            dist/latest.yml
+            dist/updates/*.json*
+          if-no-files-found: error
+  upload:
+    permissions:
+      contents: write
+    runs-on: ubuntu-latest
+    needs: package
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: windows-2.2.3
+      - name: Upload to the existing draft only
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          test "$(gh release view v2.2.3 --json isDraft --jq .isDraft)" = true
+          gh release upload v2.2.3 *Setup.exe* latest.yml updates/*.json*
