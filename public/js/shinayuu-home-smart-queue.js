@@ -602,7 +602,7 @@
     homeDashboardModalState.items = homeDashboardModalEntries(mode);
     homeDashboardModalState.open = true;
     homeDashboardModalState.previousFocus = document.activeElement;
-    modal.classList.add('open');
+    modal.classList.add('open', 'show');
     modal.setAttribute('aria-hidden', 'false');
     document.body.classList.add('home-dashboard-modal-open');
     var viewport = document.getElementById('home-dashboard-modal-viewport');
@@ -618,7 +618,7 @@
     var modal = document.getElementById('home-dashboard-modal');
     if (!modal) return;
     homeDashboardModalState.open = false;
-    modal.classList.remove('open');
+    modal.classList.remove('open', 'show');
     modal.setAttribute('aria-hidden', 'true');
     document.body.classList.remove('home-dashboard-modal-open');
     if (homeDashboardModalState.previousFocus && typeof homeDashboardModalState.previousFocus.focus === 'function') {
@@ -647,6 +647,12 @@
     if (title) title.textContent = homeDashboardModalTitle(homeDashboardModalState.mode);
     if (sub) sub.textContent = homeDashboardModalSubtitle(homeDashboardModalState.mode, items.length);
     if (count) count.textContent = String(items.length);
+    var playAll = document.querySelector('#home-dashboard-modal .home-dashboard-modal-playall');
+    if (playAll) playAll.disabled = !items.length;
+    if (!items.length) {
+      list.innerHTML = '';
+      return;
+    }
     var range = homeDashboardModalRange(items.length, viewport.scrollTop, viewport.clientHeight || 420);
     var top = range.start * HOME_DASHBOARD_MODAL_ROW_HEIGHT;
     var bottom = Math.max(0, (items.length - range.end) * HOME_DASHBOARD_MODAL_ROW_HEIGHT);

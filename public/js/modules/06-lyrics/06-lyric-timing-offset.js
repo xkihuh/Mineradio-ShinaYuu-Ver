@@ -298,6 +298,9 @@ function updateLyricTimingOffsetUi(songOverride) {
 }
 
 function refreshLyricTimingAfterOffsetChange() {
+  // A manual correction can intentionally move lyrics backwards. Discard the
+  // old adjusted time before the overlay reads it, but keep filtering raw jitter.
+  lyricPlaybackClockRuntime.lastAdjusted = 0;
   if (stageLyrics) {
     stageLyrics.currentIdx = -999;
     stageLyrics.currentDisplayKey = '';

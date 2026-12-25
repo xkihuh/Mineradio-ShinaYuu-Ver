@@ -182,6 +182,12 @@
     modal.addEventListener('click', closeModal);
     document.body.appendChild(modal);
     byId('shinayuu-native-close').addEventListener('click', closeModal);
+    document.addEventListener('keydown', function (event) {
+      if (event.key !== 'Escape' || !modal.classList.contains('show')) return;
+      event.preventDefault();
+      event.stopPropagation();
+      closeModal();
+    }, true);
     return modal;
   }
   function openModal(title, toolbarHtml, bodyHtml, kind) {
@@ -986,19 +992,21 @@
         '<button class="sy-discord-settings-open" id="discord-open-settings" type="button" aria-label="Mở thiết lập Discord">⚙ Thiết lập Discord</button>';
       discordCard.setAttribute('data-shinayuu-discord-card-v2', '1');
     }
+    // The tabbed console moves registered controls out of the legacy fold before boot.
+    var advancedBody = byId('shinayuu-native-slot') || document.querySelector('.fx-advanced-body');
     if (advancedBody && !byId('shinayuu-native-settings-section')) {
       var section = document.createElement('div');
       section.id = 'shinayuu-native-settings-section';
       section.innerHTML = '<div class="fx-section-label" id="shinayuu-native-tools-label">' + escapeHtml(t('tools')) + '</div>' +
         '<div class="shinayuu-native-status-card"><h4 id="shinayuu-native-local-title">' + escapeHtml(t('localLibrary')) + '</h4><p id="shinayuu-native-local-status">' + escapeHtml(t('localCount', { n: 0 })) + '</p><div class="shinayuu-native-status-actions"><button class="fx-mini-btn ghost" id="shinayuu-native-local-open" type="button">' + escapeHtml(t('localLibrary')) + '</button><button class="fx-mini-btn ghost" id="shinayuu-native-local-add" type="button">' + escapeHtml(t('addLocal')) + '</button></div></div>' +
-        '<div class="shinayuu-native-status-card"><h4 id="shinayuu-native-discord-title">' + escapeHtml(t('discord')) + '</h4><p id="shinayuu-native-discord-status">' + escapeHtml(t('notConfigured')) + '</p><div class="shinayuu-native-status-actions"><button class="fx-mini-btn ghost" id="shinayuu-native-discord-open" type="button">' + escapeHtml(t('configure')) + '</button></div></div>' +
-        '<div class="shinayuu-native-status-card"><h4 id="shinayuu-native-update-title">' + escapeHtml(t('update')) + '</h4><p id="shinayuu-native-update-status">' + escapeHtml(t('updateUnknown')) + '</p><div class="shinayuu-native-status-actions"><button class="fx-mini-btn ghost" id="shinayuu-native-update-check" type="button">' + escapeHtml(t('checkUpdate')) + '</button><button class="fx-mini-btn ghost" id="shinayuu-native-update-now" type="button" hidden>' + escapeHtml(t('updateNow')) + '</button></div></div>';
+        (discordCard ? '' : '<div class="shinayuu-native-status-card"><h4 id="shinayuu-native-discord-title">' + escapeHtml(t('discord')) + '</h4><p id="shinayuu-native-discord-status">' + escapeHtml(t('notConfigured')) + '</p><div class="shinayuu-native-status-actions"><button class="fx-mini-btn ghost" id="shinayuu-native-discord-open" type="button">' + escapeHtml(t('configure')) + '</button></div></div>') +
+        (byId('shinayuu-update-check-card') ? '' : '<div class="shinayuu-native-status-card"><h4 id="shinayuu-native-update-title">' + escapeHtml(t('update')) + '</h4><p id="shinayuu-native-update-status">' + escapeHtml(t('updateUnknown')) + '</p><div class="shinayuu-native-status-actions"><button class="fx-mini-btn ghost" id="shinayuu-native-update-check" type="button">' + escapeHtml(t('checkUpdate')) + '</button><button class="fx-mini-btn ghost" id="shinayuu-native-update-now" type="button" hidden>' + escapeHtml(t('updateNow')) + '</button></div></div>');
       advancedBody.appendChild(section);
       byId('shinayuu-native-local-open').onclick = openLocalLibrary;
       byId('shinayuu-native-local-add').onclick = addLocalSource;
-      byId('shinayuu-native-discord-open').onclick = openDiscordSettings;
-      byId('shinayuu-native-update-check').onclick = checkUpdate;
-      byId('shinayuu-native-update-now').onclick = openLatestUpdatePrompt;
+      if (byId('shinayuu-native-discord-open')) byId('shinayuu-native-discord-open').onclick = openDiscordSettings;
+      if (byId('shinayuu-native-update-check')) byId('shinayuu-native-update-check').onclick = checkUpdate;
+      if (byId('shinayuu-native-update-now')) byId('shinayuu-native-update-now').onclick = openLatestUpdatePrompt;
     }
     var discordOpenSettings = byId('discord-open-settings');
     if (discordOpenSettings && discordOpenSettings.dataset.shinayuuDirectBound !== '1') {

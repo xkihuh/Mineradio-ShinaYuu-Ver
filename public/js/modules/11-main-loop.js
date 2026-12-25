@@ -356,6 +356,10 @@ function animate() {
     if (perfProbe && perfProbe.mark) perfProbe.mark('frame.total', splashFrameCostMs);
     return;
   }
+  // The Studio home is opaque. Keep playback analysis and desktop overlays alive
+  // but do not draw the covered stage. The next frame restores it on exit.
+  const stageCovered = document.body.classList.contains('studio-open');
+  if (stageCovered && !playing && !mainLoopPlaybackIsRunning() && !(fx && (fx.desktopLyrics || fx.wallpaperMode))) return;
   pointerParallax.x += (pointerTarget.x - pointerParallax.x) * 0.040;
   pointerParallax.y += (pointerTarget.y - pointerParallax.y) * 0.040;
 
@@ -680,7 +684,7 @@ function animate() {
   }
 
   var rendererPerfStart = performance.now();
-  renderer.render(scene, camera);
+  if (!stageCovered) renderer.render(scene, camera);
   if (perfProbe && perfProbe.markSince) perfProbe.markSince('renderer.render', rendererPerfStart);
   var frameCostMs = performance.now() - framePerfStart;
   if (typeof sampleAdaptiveFrameCost === 'function') {

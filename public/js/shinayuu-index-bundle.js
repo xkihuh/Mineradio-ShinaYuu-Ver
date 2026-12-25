@@ -21172,6 +21172,7 @@ var sonicAudioMonitorState = {
   meta: null,
   frame: null,
   panelOpen: false,
+  inView: true,
   raf: 0,
   lastDrawAt: 0,
   lastOnsetAt: 0,
@@ -21760,15 +21761,27 @@ function getSonicAudioMonitorSnapshot() {
   };
 }
 
+// The analyser feeds the 3D scene even with the console closed. Suspend only
+// the spectrum's canvas and DOM work, preserving the user's expanded state.
+function syncSonicAudioMonitorDrawing() {
+  var state = sonicAudioMonitorState;
+  var consolePanel = document.getElementById('fx-panel');
+  var consoleOpen = !consolePanel || consolePanel.classList.contains('show') || consolePanel.classList.contains('peek');
+  if (!state.panelOpen || !state.inView || !consoleOpen || document.hidden) {
+    if (state.raf) cancelAnimationFrame(state.raf);
+    state.raf = 0;
+  } else if (!state.raf) {
+    state.raf = requestAnimationFrame(drawSonicAudioMonitorPanel);
+  }
+}
+
 function drawSonicAudioMonitorPanel() {
+  sonicAudioMonitorState.raf = 0;
   var panel = document.getElementById('sonic-audio-monitor-panel');
   var canvas = document.getElementById('sonic-audio-monitor-canvas');
   var meter = document.getElementById('sonic-audio-meter-fill');
   var label = document.getElementById('sonic-audio-monitor-label');
-  if (!canvas || !panel || !sonicAudioMonitorState.panelOpen) {
-    sonicAudioMonitorState.raf = 0;
-    return;
-  }
+  if (!canvas || !panel || !sonicAudioMonitorState.panelOpen || document.hidden) return;
   var now = performance.now();
   if (now - sonicAudioMonitorState.lastDrawAt < 48) {
     sonicAudioMonitorState.raf = requestAnimationFrame(drawSonicAudioMonitorPanel);
@@ -21833,9 +21846,7 @@ function setSonicAudioMonitorPanelOpen(open) {
   var btn = document.getElementById('sonic-audio-monitor-toggle');
   if (panel) panel.classList.toggle('open', sonicAudioMonitorState.panelOpen);
   if (btn) btn.classList.toggle('active', sonicAudioMonitorState.panelOpen);
-  if (sonicAudioMonitorState.panelOpen && !sonicAudioMonitorState.raf) {
-    sonicAudioMonitorState.raf = requestAnimationFrame(drawSonicAudioMonitorPanel);
-  }
+  syncSonicAudioMonitorDrawing();
 }
 
 function toggleSonicAudioMonitorPanel(force) {
@@ -21848,9 +21859,7 @@ function refreshSonicAudioMonitorUi() {
   var autoToggle = document.getElementById('t-sonicAudioAutoTrack');
   if (monitorToggle && typeof fx !== 'undefined') monitorToggle.classList.toggle('on', fx.sonicAudioMonitorEnabled !== false);
   if (autoToggle && typeof fx !== 'undefined') autoToggle.classList.toggle('on', fx.sonicAudioAutoTrack !== false);
-  if (sonicAudioMonitorState.panelOpen && !sonicAudioMonitorState.raf) {
-    sonicAudioMonitorState.raf = requestAnimationFrame(drawSonicAudioMonitorPanel);
-  }
+  syncSonicAudioMonitorDrawing();
 }
 
 function bindSonicAudioMonitorControls() {
@@ -21861,6 +21870,23 @@ function bindSonicAudioMonitorControls() {
       e.preventDefault();
       toggleSonicAudioMonitorPanel();
     });
+    document.addEventListener('visibilitychange', syncSonicAudioMonitorDrawing);
+    // On desktop the console can remain on-screen at opacity zero, so its
+    // class is authoritative even if the monitor still intersects the viewport.
+    var consolePanel = document.getElementById('fx-panel');
+    if (consolePanel && typeof MutationObserver === 'function') {
+      new MutationObserver(syncSonicAudioMonitorDrawing).observe(consolePanel, {
+        attributes: true, attributeFilter: ['class']
+      });
+    }
+    var monitor = document.getElementById('sonic-audio-monitor');
+    if (monitor && typeof IntersectionObserver === 'function') {
+      sonicAudioMonitorState.inView = false;
+      new IntersectionObserver(function (entries) {
+        sonicAudioMonitorState.inView = entries[entries.length - 1].isIntersecting;
+        syncSonicAudioMonitorDrawing();
+      }).observe(monitor);
+    }
   }
   refreshSonicAudioMonitorUi();
 }
@@ -21993,6 +22019,7 @@ function setShelfGuideCueActive(on) {
     shelfHoverCue.x = c.x;
     shelfHoverCue.y = c.y;
     shelfHoverCue.lastAt = performance.now();
+    if (typeof scheduleIdleGuideFrame === 'function') scheduleIdleGuideFrame(0);
   } else {
     shelfHoverCue.target = 0;
   }
@@ -22015,6 +22042,7 @@ function updateShelfHoverCueFromPointer(e) {
   }
   active = inZone;
   if (!shelfHoverCue.guide) shelfHoverCue.target = active ? 1 : 0;
+  if (active && typeof scheduleIdleGuideFrame === 'function') scheduleIdleGuideFrame(0);
   shelfHoverCue.x = e.clientX;
   shelfHoverCue.y = e.clientY;
   shelfHoverCue.lastAt = performance.now();
@@ -26096,6 +26124,7 @@ function homeDashboardVideoShouldPlay() {
     && typeof emptyHomeActive !== 'undefined'
     && !!emptyHomeActive
     && !!document.body
+    && !document.body.classList.contains('studio-open')
     && document.body.classList.contains('empty-home-active');
 }
 
@@ -28574,6 +28603,7 @@ function isHomeBlankDismissClick(e) {
   var target = e.target;
   if (!target || !target.closest) return false;
   var blockedSelector = [
+    '#studio',
     'button',
     'a',
     'input',
@@ -32594,7 +32624,7 @@ function queueSong(song, opts) {
         if (queueItemKey(playQueue[i]) === key) { existing = i; break; }
       }
     }
-    if (existing === currentIdx) return currentIdx;
+    if (existing >= 0 && existing === currentIdx) return currentIdx;
     if (existing >= 0) {
       cloned = playQueue.splice(existing, 1)[0];
       if (currentIdx >= 0 && existing < currentIdx) currentIdx -= 1;
@@ -36151,8 +36181,8 @@ async function togglePlay() {
   playToggleBusy = true;
   try {
     forcePlaybackControlsInteractive();
-    if ((!audio || !audio.src) && playQueue.length && currentIdx >= 0) {
-      await playQueueAt(currentIdx, { manual: true });
+    if ((!audio || !audio.src) && playQueue.length) {
+      await playQueueAt(Math.max(0, currentIdx), { manual: true });
       return;
     }
     if (audio && audio.src && playQueue.length && currentIdx >= 0 && !playbackMediaMatchesCurrentQueueItem(audio)) {
@@ -36289,6 +36319,7 @@ function clearQueue() {
 function removeFromQueue(idx) {
   if (idx < 0 || idx >= playQueue.length) return;
   playQueue.splice(idx, 1);
+  if (idx < currentIdx) currentIdx -= 1;
   if (currentIdx >= playQueue.length) currentIdx = playQueue.length - 1;
   safeRenderQueuePanel('remove-queue-item');
   safeShelfRebuild('remove-queue-item');
@@ -37783,15 +37814,22 @@ function clearPlayerControlFocusState(reason) {
 
   function reset(reason, preservePrepared) {
     state.generation++;
+    // A preference change can arrive mid-fade. Invalidating the serial alone
+    // skips execute's cleanup and leaves the player locked in "mixing".
+    if (state.executing) {
+      abortExecution(reason, { preservePreparedAudio: !!preservePrepared });
+      return;
+    }
     state.executionSerial++;
     state.executionStartedAt = 0;
     state.executionTimeoutMs = EXECUTION_TIMEOUT_MS;
     clearPrepareTimer();
+    removeAutoMixCoverGhost(state.pending);
     state.pending = null;
     state.preparing = false;
     state.lastCountdownSec = -1;
     if (!preservePrepared) stopPreparedAudio();
-    if (!state.executing) setStatus(state.enabled ? (reason || 'waiting') : 'disabled');
+    setStatus(state.enabled ? (reason || 'waiting') : 'disabled');
   }
 
   function currentLyricsAsLrc() {
@@ -37906,6 +37944,7 @@ function clearPlayerControlFocusState(reason) {
     return new Promise(function (resolve) {
       raf(function () {
         if (executionSerial != null && !executionActive(executionSerial)) return resolve(false);
+        if (!validatePendingQueue(pending)) return resolve(false);
         try {
           window.shinayuuAutoMixCriticalUntil = performance.now() + 1050;
           document.body.classList.add('sy-automix-handoff', 'sy-automix-ui-precommitted');
@@ -38431,6 +38470,7 @@ function clearPlayerControlFocusState(reason) {
       window.shinayuuAutoMixCriticalUntil = performance.now() + 900;
       await waitForVisualFrames(1);
       if (executionSerial != null && !executionActive(executionSerial)) return false;
+      if (!validatePendingQueue(pending)) return false;
       var result = window.playQueueAt(pending.toIndex, {
         preserveHomeState: true,
         resumeAt: resumeAt,
@@ -38656,8 +38696,10 @@ function clearPlayerControlFocusState(reason) {
     }
     setMainGain(0);
     var bridged = await bridgeIncomingToPrimary(pending, incoming, executionSerial);
-    if (!bridged && executionActive(executionSerial) && Number(window.trackSwitchToken) === pending.token && Number(window.currentIdx) === pending.fromIndex) {
+    if (!bridged && outgoing === window.audio && Number(window.trackSwitchToken) === pending.token) {
       outgoing.onended = originalEnded;
+    }
+    if (!bridged && executionActive(executionSerial) && Number(window.trackSwitchToken) === pending.token && Number(window.currentIdx) === pending.fromIndex) {
       setMainGain(userVolume);
       try { await window.nextTrack(); } catch (_) { }
     }
@@ -38686,7 +38728,10 @@ function clearPlayerControlFocusState(reason) {
     outgoing.onended = null;
     try {
       await commitAutoMixUiHandoff(pending, null, executionSerial);
-      if (!executionActive(executionSerial)) return false;
+      if (!executionActive(executionSerial)) {
+        if (outgoing === window.audio && Number(window.trackSwitchToken) === pending.token) outgoing.onended = originalEnded;
+        return false;
+      }
       var started = await window.playQueueAt(pending.toIndex, {
         preserveHomeState: true,
         autoMixHandoff: true,
@@ -38859,9 +38904,22 @@ function clearPlayerControlFocusState(reason) {
     return EXECUTION_TIMEOUT_MS;
   }
 
+  function validatePendingQueue(pending) {
+    // Play next, shuffle and removal can replace the target without changing
+    // the playback token or the current index. Never reuse that old deck.
+    if (pending.token === Number(window.trackSwitchToken)
+        && pending.fromIndex === Number(window.currentIdx)
+        && currentSong() === pending.fromSong
+        && window.playQueue[pending.toIndex] === pending.toSong
+        && nextIndex(pending.fromIndex) === pending.toIndex) return true;
+    reset('waiting');
+    schedulePrepare(500);
+    return false;
+  }
+
   async function execute(pending) {
-    if (!pending || state.executing || !state.enabled) return;
-    if (pending.token !== Number(window.trackSwitchToken) || pending.fromIndex !== Number(window.currentIdx)) return;
+    if (!pending || state.preparing || state.executing || !state.enabled) return;
+    if (!validatePendingQueue(pending)) return;
     var executionSerial = ++state.executionSerial;
     var settleExecution;
     var executionSettled = new Promise(function (resolve) { settleExecution = resolve; });
@@ -38977,11 +39035,7 @@ function clearPlayerControlFocusState(reason) {
       return;
     }
     var pending = state.pending;
-    if (pending.token !== token || pending.fromIndex !== Number(window.currentIdx)) {
-      reset('waiting');
-      schedulePrepare(500);
-      return;
-    }
+    if (!validatePendingQueue(pending)) return;
     var remainingSec = Math.max(0, Math.ceil(pending.triggerAt - playbackTime()));
     if (remainingSec !== state.lastCountdownSec) {
       state.lastCountdownSec = remainingSec;
@@ -40091,7 +40145,7 @@ function animateVisiblePanelList(listEl, selector, scroller, activeSelector, opt
     var playlistScroller = scroller && scroller.id === 'playlist-panel';
     // Keep the left shelf cheap: its virtual rows already appear in the correct
     // position and do not need a GSAP entrance tween after every render window.
-    if (!playlistScroller || !playlistScroller.classList.contains('is-scrolling')) {
+    if (!playlistScroller || !scroller.classList.contains('is-scrolling')) {
       animateListItems(listEl, selector, { x: -8, y: 6, stagger: 0.01, duration: 0.20, limit: 16 });
     }
     var active = activeSelector ? listEl.querySelector(activeSelector) : null;
@@ -43186,6 +43240,9 @@ function updateLyricTimingOffsetUi(songOverride) {
 }
 
 function refreshLyricTimingAfterOffsetChange() {
+  // A manual correction can intentionally move lyrics backwards. Discard the
+  // old adjusted time before the overlay reads it, but keep filtering raw jitter.
+  lyricPlaybackClockRuntime.lastAdjusted = 0;
   if (stageLyrics) {
     stageLyrics.currentIdx = -999;
     stageLyrics.currentDisplayKey = '';
@@ -51007,6 +51064,10 @@ var FX_CONSOLE_LAYOUT = [
       { key: 'experimental', title: '实验功能', hint: '尚未开放或需要谨慎使用的能力', items: [
         fxConsoleItem('t-wallpaperMode', 'Chế độ desktop toàn phần', 'Đưa toàn bộ ShinaYuu Music xuống lớp desktop; Ctrl Shift M đổi lớp thao tác; chỉ áp dụng trong lần chạy hiện tại', false)
       ] },
+      { key: 'native', title: 'ShinaYuu Music', hint: 'Discord · Local', items: [
+        fxConsoleItem('discord-advanced-card', 'Discord Rich Presence', 'discord', false),
+        fxConsoleItem('shinayuu-native-slot', 'Local', 'library', false)
+      ] },
       { key: 'updates', title: 'Cập nhật ứng dụng', hint: 'Kiểm tra phiên bản ShinaYuu Music mới', open: true, items: [
         fxConsoleItem('shinayuu-update-check-card', 'Kiểm tra cập nhật', 'update newversion system', false)
       ] }
@@ -53092,6 +53153,8 @@ function maybeRunStartupLoginGuide(source) {
   startupLoginGuideShown = true;
   setTimeout(function () {
     if (loginStatus.loggedIn || playing || immersiveMode || document.body.classList.contains('splash-active')) return;
+    // Studio has a persistent sign-in action. Never interrupt browsing with a delayed modal.
+    if (document.body.classList.contains('studio-open')) return;
     runLoginGuideParticles(function () { showLoginModal({ guided: true, source: source || 'startup' }); });
   }, source === 'splash' ? 6200 : 2600);
 }
@@ -53112,6 +53175,7 @@ var idleGuideStartedAt = performance.now();
 var idleGuideVisible = false;
 var idleGuideLastFrameAt = performance.now();
 var idleGuideDelayTimer = null;
+var idleGuideFramePending = false;
 // Keep Wallpaper as the only startup idle background.
 var IDLE_GUIDE_BACKGROUND_ENABLED = false;
 var idleGuideInteraction = {
@@ -53229,7 +53293,7 @@ function idleGuideWheel(e) {
   return true;
 }
 function resizeIdleGuideCanvas() {
-  if (!idleGuideCanvas) return;
+  if (!idleGuideCanvas || !idleGuideVisible) return;
   idleGuideDpr = Math.min(window.devicePixelRatio || 1, 1.6);
   idleGuideW = window.innerWidth;
   idleGuideH = window.innerHeight;
@@ -53325,6 +53389,7 @@ function drawIdleGuideTrail(ctx, trail, now, alpha, energy) {
   ctx.restore();
 }
 function scheduleIdleGuideFrame(delay) {
+  if (!idleGuideCtx || idleGuideFramePending) return;
   if (idleGuideDelayTimer) {
     clearTimeout(idleGuideDelayTimer);
     idleGuideDelayTimer = null;
@@ -53332,13 +53397,15 @@ function scheduleIdleGuideFrame(delay) {
   if (delay && delay > 0) {
     idleGuideDelayTimer = setTimeout(function () {
       idleGuideDelayTimer = null;
-      requestAnimationFrame(drawIdleGuideFrame);
+      scheduleIdleGuideFrame(0);
     }, delay);
   } else {
+    idleGuideFramePending = true;
     requestAnimationFrame(drawIdleGuideFrame);
   }
 }
 function drawIdleGuideFrame() {
+  idleGuideFramePending = false;
   if (!idleGuideCanvas || !idleGuideCtx) return;
   var ctx = idleGuideCtx;
   var nowFrame = performance.now();
@@ -53348,13 +53415,21 @@ function drawIdleGuideFrame() {
   var shelfCueValue = tickShelfHoverCue(dtFrame);
   var shelfCueShow = shouldShowShelfHoverCue(shelfCueValue);
   var show = idleShow || shelfCueShow;
+  var wasVisible = idleGuideVisible;
   setIdleGuideVisible(show, idleShow);
   if (!show) {
-    idleGuideCtx.clearRect(0, 0, idleGuideW, idleGuideH);
-    resetIdleGuideTrails();
-    scheduleIdleGuideFrame(140);
+    if (wasVisible) {
+      // Reset the backing store instead of retaining a full-screen canvas.
+      idleGuideCanvas.width = idleGuideCanvas.height = 1;
+      resetIdleGuideTrails();
+    }
+    // Shelf activation wakes us. Poll only for a temporarily obscured effect
+    // or while the remaining hover strength is decaying to zero.
+    if (IDLE_GUIDE_BACKGROUND_ENABLED || shelfHoverCue.guide || shelfHoverCue.zoneActive ||
+        shelfHoverCue.target || shelfCueValue > 0) scheduleIdleGuideFrame(140);
     return;
   }
+  if (!wasVisible) resizeIdleGuideCanvas();
   var t = (nowFrame - idleGuideStartedAt) / 1000;
   if (!idleShow) {
     ctx.clearRect(0, 0, idleGuideW, idleGuideH);
@@ -53576,7 +53651,6 @@ function initIdleGuideCanvas() {
   idleGuideCtx = idleGuideCanvas.getContext('2d');
   if (!idleGuideCtx) return;
   idleGuideStartedAt = performance.now();
-  resizeIdleGuideCanvas();
   window.addEventListener('resize', resizeIdleGuideCanvas);
   drawIdleGuideFrame();
 }
@@ -57743,6 +57817,10 @@ function animate() {
     if (perfProbe && perfProbe.mark) perfProbe.mark('frame.total', splashFrameCostMs);
     return;
   }
+  // The Studio home is opaque. Keep playback analysis and desktop overlays alive
+  // but do not draw the covered stage. The next frame restores it on exit.
+  const stageCovered = document.body.classList.contains('studio-open');
+  if (stageCovered && !playing && !mainLoopPlaybackIsRunning() && !(fx && (fx.desktopLyrics || fx.wallpaperMode))) return;
   pointerParallax.x += (pointerTarget.x - pointerParallax.x) * 0.040;
   pointerParallax.y += (pointerTarget.y - pointerParallax.y) * 0.040;
 
@@ -58067,7 +58145,7 @@ function animate() {
   }
 
   var rendererPerfStart = performance.now();
-  renderer.render(scene, camera);
+  if (!stageCovered) renderer.render(scene, camera);
   if (perfProbe && perfProbe.markSince) perfProbe.markSince('renderer.render', rendererPerfStart);
   var frameCostMs = performance.now() - framePerfStart;
   if (typeof sampleAdaptiveFrameCost === 'function') {

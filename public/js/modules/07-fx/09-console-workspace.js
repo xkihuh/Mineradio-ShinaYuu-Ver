@@ -278,6 +278,10 @@ var FX_CONSOLE_LAYOUT = [
       { key: 'experimental', title: '实验功能', hint: '尚未开放或需要谨慎使用的能力', items: [
         fxConsoleItem('t-wallpaperMode', 'Chế độ desktop toàn phần', 'Đưa toàn bộ ShinaYuu Music xuống lớp desktop; Ctrl Shift M đổi lớp thao tác; chỉ áp dụng trong lần chạy hiện tại', false)
       ] },
+      { key: 'native', title: 'ShinaYuu Music', hint: 'Discord · Local', items: [
+        fxConsoleItem('discord-advanced-card', 'Discord Rich Presence', 'discord', false),
+        fxConsoleItem('shinayuu-native-slot', 'Local', 'library', false)
+      ] },
       { key: 'updates', title: 'Cập nhật ứng dụng', hint: 'Kiểm tra phiên bản ShinaYuu Music mới', open: true, items: [
         fxConsoleItem('shinayuu-update-check-card', 'Kiểm tra cập nhật', 'update newversion system', false)
       ] }

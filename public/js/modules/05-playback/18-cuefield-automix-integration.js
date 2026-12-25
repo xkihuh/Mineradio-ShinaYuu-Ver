@@ -539,15 +539,22 @@
 
   function reset(reason, preservePrepared) {
     state.generation++;
+    // A preference change can arrive mid-fade. Invalidating the serial alone
+    // skips execute's cleanup and leaves the player locked in "mixing".
+    if (state.executing) {
+      abortExecution(reason, { preservePreparedAudio: !!preservePrepared });
+      return;
+    }
     state.executionSerial++;
     state.executionStartedAt = 0;
     state.executionTimeoutMs = EXECUTION_TIMEOUT_MS;
     clearPrepareTimer();
+    removeAutoMixCoverGhost(state.pending);
     state.pending = null;
     state.preparing = false;
     state.lastCountdownSec = -1;
     if (!preservePrepared) stopPreparedAudio();
-    if (!state.executing) setStatus(state.enabled ? (reason || 'waiting') : 'disabled');
+    setStatus(state.enabled ? (reason || 'waiting') : 'disabled');
   }
 
   function currentLyricsAsLrc() {
@@ -662,6 +669,7 @@
     return new Promise(function (resolve) {
       raf(function () {
         if (executionSerial != null && !executionActive(executionSerial)) return resolve(false);
+        if (!validatePendingQueue(pending)) return resolve(false);
         try {
           window.shinayuuAutoMixCriticalUntil = performance.now() + 1050;
           document.body.classList.add('sy-automix-handoff', 'sy-automix-ui-precommitted');
@@ -1187,6 +1195,7 @@
       window.shinayuuAutoMixCriticalUntil = performance.now() + 900;
       await waitForVisualFrames(1);
       if (executionSerial != null && !executionActive(executionSerial)) return false;
+      if (!validatePendingQueue(pending)) return false;
       var result = window.playQueueAt(pending.toIndex, {
         preserveHomeState: true,
         resumeAt: resumeAt,
@@ -1412,8 +1421,10 @@
     }
     setMainGain(0);
     var bridged = await bridgeIncomingToPrimary(pending, incoming, executionSerial);
-    if (!bridged && executionActive(executionSerial) && Number(window.trackSwitchToken) === pending.token && Number(window.currentIdx) === pending.fromIndex) {
+    if (!bridged && outgoing === window.audio && Number(window.trackSwitchToken) === pending.token) {
       outgoing.onended = originalEnded;
+    }
+    if (!bridged && executionActive(executionSerial) && Number(window.trackSwitchToken) === pending.token && Number(window.currentIdx) === pending.fromIndex) {
       setMainGain(userVolume);
       try { await window.nextTrack(); } catch (_) { }
     }
@@ -1442,7 +1453,10 @@
     outgoing.onended = null;
     try {
       await commitAutoMixUiHandoff(pending, null, executionSerial);
-      if (!executionActive(executionSerial)) return false;
+      if (!executionActive(executionSerial)) {
+        if (outgoing === window.audio && Number(window.trackSwitchToken) === pending.token) outgoing.onended = originalEnded;
+        return false;
+      }
       var started = await window.playQueueAt(pending.toIndex, {
         preserveHomeState: true,
         autoMixHandoff: true,
@@ -1615,9 +1629,22 @@
     return EXECUTION_TIMEOUT_MS;
   }
 
+  function validatePendingQueue(pending) {
+    // Play next, shuffle and removal can replace the target without changing
+    // the playback token or the current index. Never reuse that old deck.
+    if (pending.token === Number(window.trackSwitchToken)
+        && pending.fromIndex === Number(window.currentIdx)
+        && currentSong() === pending.fromSong
+        && window.playQueue[pending.toIndex] === pending.toSong
+        && nextIndex(pending.fromIndex) === pending.toIndex) return true;
+    reset('waiting');
+    schedulePrepare(500);
+    return false;
+  }
+
   async function execute(pending) {
-    if (!pending || state.executing || !state.enabled) return;
-    if (pending.token !== Number(window.trackSwitchToken) || pending.fromIndex !== Number(window.currentIdx)) return;
+    if (!pending || state.preparing || state.executing || !state.enabled) return;
+    if (!validatePendingQueue(pending)) return;
     var executionSerial = ++state.executionSerial;
     var settleExecution;
     var executionSettled = new Promise(function (resolve) { settleExecution = resolve; });
@@ -1733,11 +1760,7 @@
       return;
     }
     var pending = state.pending;
-    if (pending.token !== token || pending.fromIndex !== Number(window.currentIdx)) {
-      reset('waiting');
-      schedulePrepare(500);
-      return;
-    }
+    if (!validatePendingQueue(pending)) return;
     var remainingSec = Math.max(0, Math.ceil(pending.triggerAt - playbackTime()));
     if (remainingSec !== state.lastCountdownSec) {
       state.lastCountdownSec = remainingSec;

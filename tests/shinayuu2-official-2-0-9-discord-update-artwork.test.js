@@ -5,7 +5,7 @@ const path = require('node:path');
 const root = path.join(__dirname, '..');
 const read = (file) => fs.readFileSync(path.join(root, file), 'utf8');
 
-test('2.2.2 uses a dedicated Liquid Glass Discord modal instead of raw inline fields', () => {
+test('2.2.3 uses a dedicated Liquid Glass Discord modal instead of raw inline fields', () => {
   const html = read('public/index.html');
   const native = read('public/js/shinayuu-v2-native.js');
   assert.match(html, /id="discord-advanced-card"/);

@@ -11,7 +11,7 @@ function queueSong(song, opts) {
         if (queueItemKey(playQueue[i]) === key) { existing = i; break; }
       }
     }
-    if (existing === currentIdx) return currentIdx;
+    if (existing >= 0 && existing === currentIdx) return currentIdx;
     if (existing >= 0) {
       cloned = playQueue.splice(existing, 1)[0];
       if (currentIdx >= 0 && existing < currentIdx) currentIdx -= 1;

@@ -26,7 +26,7 @@ test('2.1.4 waits for Castlabs/Widevine instead of failing a single startup prob
   assert.match(player, /CASTLABS\|WIDEVINE\|COMPONENTS/);
 });
 
-test('2.2.2 Spotify startup confirms playback from live SDK state and guards delayed starts', () => {
+test('2.2.3 Spotify startup confirms playback from live SDK state and guards delayed starts', () => {
   const player = read('public/spotify-direct-player.js');
   assert.match(player, /function spotifySdkPlaybackMoving\(state, actualPositionMs\)/);
   assert.match(player, /async function readSpotifySeekState\(\)/);
@@ -46,11 +46,11 @@ test('2.1.4 release identity and Spotify cache-busting are synchronized', () => 
   const pkg = JSON.parse(read('package.json'));
   const lock = JSON.parse(read('package-lock.json'));
   const html = read('public/index.html');
-  assert.equal(pkg.version, '2.2.2');
-  assert.equal(pkg.displayVersion, '2.2.2');
-  assert.equal(pkg.build.buildVersion, '2.2.2.0');
-  assert.equal(pkg.shinayuu.displayVersion, '2.2.2');
-  assert.equal(lock.version, '2.2.2');
-  assert.equal(lock.packages[''].version, '2.2.2');
-  assert.match(html, /spotify-direct-player\.js\?v=2\.2\.2/);
+  assert.equal(pkg.version, '2.2.3');
+  assert.equal(pkg.displayVersion, '2.2.3');
+  assert.equal(pkg.build.buildVersion, '2.2.3.0');
+  assert.equal(pkg.shinayuu.displayVersion, '2.2.3');
+  assert.equal(lock.version, '2.2.3');
+  assert.equal(lock.packages[''].version, '2.2.3');
+  assert.match(html, /spotify-direct-player\.js\?v=2\.2\.3/);
 });

@@ -1,8 +1,8 @@
 {
   "name": "shinayuu-music",
   "productName": "ShinaYuu Music",
-  "version": "2.2.2",
-  "description": "ShinaYuu Music 2.2.2: restores YouTube video loading, fixes Discord custom artwork sizing and image selection, and improves update-check diagnostics.",
+  "version": "2.2.3",
+  "description": "ShinaYuu Music 2.2.3 introduces Studio 3D, reduces background rendering and fixes queue, AutoMix and lyric timing issues.",
   "author": "ShinaYuu",
   "license": "GPL-3.0-only",
   "main": "desktop/main.js",
@@ -107,7 +107,7 @@
       "include": "build/installer.nsh",
       "artifactName": "ShinaYuu-Music-${version}-Setup.${ext}"
     },
-    "buildVersion": "2.2.2.0",
+    "buildVersion": "2.2.3.0",
     "electronDist": "node_modules/electron/dist",
     "publish": [
       {
@@ -140,8 +140,8 @@
     "rcedit": "^5.0.2"
   },
   "shinayuu": {
-    "displayVersion": "2.2.2",
-    "edition": "ShinaYuu Music 2.2.2 Video + Discord + Updater Hotfix",
+    "displayVersion": "2.2.3",
+    "edition": "ShinaYuu Music 2.2.3 Studio 3D",
     "lineage": {
       "productCore": "ShinaYuu Music 1.1.8.7",
       "visualUiAndLyricsStage": "Mineradio 2.1.0 selective stability/layer ports on ShinaYuu 2.0.17",
@@ -188,12 +188,12 @@
       "checkIntervalMs": 21600000,
       "autoPrompt": true
     },
-    "buildVersion": "2.2.2.0"
+    "buildVersion": "2.2.3.0"
   },
   "engines": {
     "node": ">=22.0.0"
   },
-  "displayVersion": "2.2.2",
+  "displayVersion": "2.2.3",
   "repository": {
     "type": "git",
     "url": "https://github.com/xkihuh/Mineradio-ShinaYuu-Ver.git"

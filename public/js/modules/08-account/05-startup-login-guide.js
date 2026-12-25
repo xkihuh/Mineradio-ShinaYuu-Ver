@@ -117,6 +117,8 @@ function maybeRunStartupLoginGuide(source) {
   startupLoginGuideShown = true;
   setTimeout(function () {
     if (loginStatus.loggedIn || playing || immersiveMode || document.body.classList.contains('splash-active')) return;
+    // Studio has a persistent sign-in action. Never interrupt browsing with a delayed modal.
+    if (document.body.classList.contains('studio-open')) return;
     runLoginGuideParticles(function () { showLoginModal({ guided: true, source: source || 'startup' }); });
   }, source === 'splash' ? 6200 : 2600);
 }

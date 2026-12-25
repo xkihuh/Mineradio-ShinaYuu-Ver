@@ -8,6 +8,7 @@ var idleGuideStartedAt = performance.now();
 var idleGuideVisible = false;
 var idleGuideLastFrameAt = performance.now();
 var idleGuideDelayTimer = null;
+var idleGuideFramePending = false;
 // Keep Wallpaper as the only startup idle background.
 var IDLE_GUIDE_BACKGROUND_ENABLED = false;
 var idleGuideInteraction = {
@@ -125,7 +126,7 @@ function idleGuideWheel(e) {
   return true;
 }
 function resizeIdleGuideCanvas() {
-  if (!idleGuideCanvas) return;
+  if (!idleGuideCanvas || !idleGuideVisible) return;
   idleGuideDpr = Math.min(window.devicePixelRatio || 1, 1.6);
   idleGuideW = window.innerWidth;
   idleGuideH = window.innerHeight;
@@ -221,6 +222,7 @@ function drawIdleGuideTrail(ctx, trail, now, alpha, energy) {
   ctx.restore();
 }
 function scheduleIdleGuideFrame(delay) {
+  if (!idleGuideCtx || idleGuideFramePending) return;
   if (idleGuideDelayTimer) {
     clearTimeout(idleGuideDelayTimer);
     idleGuideDelayTimer = null;
@@ -228,13 +230,15 @@ function scheduleIdleGuideFrame(delay) {
   if (delay && delay > 0) {
     idleGuideDelayTimer = setTimeout(function () {
       idleGuideDelayTimer = null;
-      requestAnimationFrame(drawIdleGuideFrame);
+      scheduleIdleGuideFrame(0);
     }, delay);
   } else {
+    idleGuideFramePending = true;
     requestAnimationFrame(drawIdleGuideFrame);
   }
 }
 function drawIdleGuideFrame() {
+  idleGuideFramePending = false;
   if (!idleGuideCanvas || !idleGuideCtx) return;
   var ctx = idleGuideCtx;
   var nowFrame = performance.now();
@@ -244,13 +248,21 @@ function drawIdleGuideFrame() {
   var shelfCueValue = tickShelfHoverCue(dtFrame);
   var shelfCueShow = shouldShowShelfHoverCue(shelfCueValue);
   var show = idleShow || shelfCueShow;
+  var wasVisible = idleGuideVisible;
   setIdleGuideVisible(show, idleShow);
   if (!show) {
-    idleGuideCtx.clearRect(0, 0, idleGuideW, idleGuideH);
-    resetIdleGuideTrails();
-    scheduleIdleGuideFrame(140);
+    if (wasVisible) {
+      // Reset the backing store instead of retaining a full-screen canvas.
+      idleGuideCanvas.width = idleGuideCanvas.height = 1;
+      resetIdleGuideTrails();
+    }
+    // Shelf activation wakes us. Poll only for a temporarily obscured effect
+    // or while the remaining hover strength is decaying to zero.
+    if (IDLE_GUIDE_BACKGROUND_ENABLED || shelfHoverCue.guide || shelfHoverCue.zoneActive ||
+        shelfHoverCue.target || shelfCueValue > 0) scheduleIdleGuideFrame(140);
     return;
   }
+  if (!wasVisible) resizeIdleGuideCanvas();
   var t = (nowFrame - idleGuideStartedAt) / 1000;
   if (!idleShow) {
     ctx.clearRect(0, 0, idleGuideW, idleGuideH);
@@ -472,7 +484,6 @@ function initIdleGuideCanvas() {
   idleGuideCtx = idleGuideCanvas.getContext('2d');
   if (!idleGuideCtx) return;
   idleGuideStartedAt = performance.now();
-  resizeIdleGuideCanvas();
   window.addEventListener('resize', resizeIdleGuideCanvas);
   drawIdleGuideFrame();
 }

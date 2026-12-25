@@ -220,6 +220,7 @@ function homeDashboardVideoShouldPlay() {
     && typeof emptyHomeActive !== 'undefined'
     && !!emptyHomeActive
     && !!document.body
+    && !document.body.classList.contains('studio-open')
     && document.body.classList.contains('empty-home-active');
 }
 

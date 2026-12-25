@@ -1,6 +1,14 @@
-# ShinaYuu Music 2.2.2
+# ShinaYuu Music 2.2.3
 
-Bản ổn định hợp nhất phát triển trực tiếp từ ShinaYuu Music 2.1.7, giữ nguyên YouTube/Spotify playback và bổ sung các phần ổn định cho playlist, lyrics, Discord và DPI.
+## Studio 3D
+
+Studio 3D brings Daily Mix, mood searches, your library and playback controls together on the home screen. Select the Daily Mix artwork to open the track list. Choose **3D stage** to open the visualizer.
+
+- Turn off **3D motion** to keep the artwork still. Studio also respects the system setting for reduced motion.
+- Select **Classic home** to restore the previous layout. Use **Studio 3D** to switch back. The app remembers your choice.
+- The player skips rendering the stage while Studio covers it. Opening the stage restores rendering.
+
+This release also fixes queue selection, AutoMix transitions and manual lyric timing. See the [changelog](CHANGELOG.md) for details.
 
 ## 2.2.2 video, Discord artwork and updater hotfix
 
@@ -58,18 +66,18 @@ npm run release:win
 Installer dự kiến:
 
 ```text
-ShinaYuu-Music-2.2.2-Setup.exe
+ShinaYuu-Music-2.2.3-Setup.exe
 ```
 
 ## Phiên bản
 
 ```text
-Package version : 2.2.2
-Display version : 2.2.2
-Build version   : 2.2.2.0
+Package version : 2.2.3
+Display version : 2.2.3
+Build version   : 2.2.3.0
 ```
 
-## Windows release 2.2.2
+## Windows release 2.2.3
 
 ### Full installer
 
@@ -80,15 +88,15 @@ npm run release:win:skip-tests
 ### Full installer + patch from the previous source
 
 ```powershell
-npm run release:win:patch -- "D:\ShinaYuu\Release-Base\ShinaYuu-Music-2.1.7-SOURCE.zip"
+npm run release:win:patch -- "D:\ShinaYuu\Release-Base\ShinaYuu-Music-2.2.2-SOURCE.zip"
 ```
 
-The installer is written to `dist\ShinaYuu-Music-2.2.2-Setup.exe`. Patch files are written to `dist\updates\` and use the `2.1.7-to-2.2.2` naming pattern.
+The installer is written to `dist\ShinaYuu-Music-2.2.3-Setup.exe`. Patch files are written to `dist\updates\` and use the `2.2.2-to-2.2.3` naming pattern.
 
 ### Patch only
 
 ```powershell
-npm run patch -- "D:\ShinaYuu\Release-Base\ShinaYuu-Music-2.1.7-SOURCE.zip"
+npm run patch -- "D:\ShinaYuu\Release-Base\ShinaYuu-Music-2.2.2-SOURCE.zip"
 ```
 
 ## Acknowledgments

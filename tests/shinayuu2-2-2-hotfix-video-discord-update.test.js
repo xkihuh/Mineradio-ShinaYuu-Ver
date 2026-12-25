@@ -6,15 +6,15 @@ const path = require('node:path');
 const root = path.resolve(__dirname, '..');
 const read = (rel) => fs.readFileSync(path.join(root, rel), 'utf8');
 
-test('2.2.2 updates the bundled yt-dlp version/hash consistently', () => {
+test('2.2.3 updates the bundled yt-dlp version/hash consistently', () => {
   const pkg = JSON.parse(read('package.json'));
   const lock = JSON.parse(read('package-lock.json'));
   const providers = read('music-providers.js');
   const downloader = read('tools/ensure-ytdlp-bundle.js');
-  assert.equal(pkg.version, '2.2.2');
-  assert.equal(pkg.displayVersion, '2.2.2');
-  assert.equal(pkg.build.buildVersion, '2.2.2.0');
-  assert.equal(lock.version, '2.2.2');
+  assert.equal(pkg.version, '2.2.3');
+  assert.equal(pkg.displayVersion, '2.2.3');
+  assert.equal(pkg.build.buildVersion, '2.2.3.0');
+  assert.equal(lock.version, '2.2.3');
   assert.match(providers, /const YTDLP_VERSION = '2026\.08\.19';/);
   assert.match(downloader, /const version = '2026\.08\.19';/);
   assert.match(providers, /66674953fe251b89f4d08c5f0e35e0728679bd67ab3d7d05c0562af101dd3e7a/);

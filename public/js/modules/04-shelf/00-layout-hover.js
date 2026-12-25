@@ -115,6 +115,7 @@ function setShelfGuideCueActive(on) {
     shelfHoverCue.x = c.x;
     shelfHoverCue.y = c.y;
     shelfHoverCue.lastAt = performance.now();
+    if (typeof scheduleIdleGuideFrame === 'function') scheduleIdleGuideFrame(0);
   } else {
     shelfHoverCue.target = 0;
   }
@@ -137,6 +138,7 @@ function updateShelfHoverCueFromPointer(e) {
   }
   active = inZone;
   if (!shelfHoverCue.guide) shelfHoverCue.target = active ? 1 : 0;
+  if (active && typeof scheduleIdleGuideFrame === 'function') scheduleIdleGuideFrame(0);
   shelfHoverCue.x = e.clientX;
   shelfHoverCue.y = e.clientY;
   shelfHoverCue.lastAt = performance.now();

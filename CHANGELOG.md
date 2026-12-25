@@ -1,5 +1,13 @@
 # Changelog
 
+## 2.2.3 — Studio 3D
+
+- Studio 3D adds an interactive Daily Mix cover, mood searches and a player bar to the home screen. Users can switch back to Classic home or turn off 3D motion.
+- The app skips drawing the covered 3D stage, stops redrawing the hidden spectrum and releases the idle guide canvas after it fades out.
+- **Play next** now works before the first track starts. Removing a track before the current song keeps that song selected.
+- AutoMix discards a prepared transition if the next track changes. Switching AutoMix or album gapless mode during a transition no longer blocks subsequent mixes.
+- Adjusting the global lyric delay or resetting a track offset during playback now updates the stage and desktop lyrics immediately.
+
 ## 2.2.2 — Video, Discord Artwork & Update Check Hotfix
 
 - Refreshes the pinned yt-dlp Windows runtime to 2026.08.19 and validates its official SHA-256.

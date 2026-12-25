@@ -362,6 +362,7 @@ function isHomeBlankDismissClick(e) {
   var target = e.target;
   if (!target || !target.closest) return false;
   var blockedSelector = [
+    '#studio',
     'button',
     'a',
     'input',

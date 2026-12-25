@@ -105,7 +105,7 @@ function animateVisiblePanelList(listEl, selector, scroller, activeSelector, opt
     var playlistScroller = scroller && scroller.id === 'playlist-panel';
     // Keep the left shelf cheap: its virtual rows already appear in the correct
     // position and do not need a GSAP entrance tween after every render window.
-    if (!playlistScroller || !playlistScroller.classList.contains('is-scrolling')) {
+    if (!playlistScroller || !scroller.classList.contains('is-scrolling')) {
       animateListItems(listEl, selector, { x: -8, y: 6, stagger: 0.01, duration: 0.20, limit: 16 });
     }
     var active = activeSelector ? listEl.querySelector(activeSelector) : null;

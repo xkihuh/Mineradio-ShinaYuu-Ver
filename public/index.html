@@ -20,7 +20,7 @@
 <link href="css/shinayuu-alpha3.0.2-focused.css?v=2.0.0-alpha.3.0.3" rel="stylesheet"/>
 <link href="css/shinayuu-alpha3.0.3-focused.css?v=2.0.0-alpha.3.0.3" rel="stylesheet"/>
 <link href="css/shinayuu-alpha3.0.4-focused.css?v=2.0.0-alpha.3.0.4" rel="stylesheet"/>
-<link rel="stylesheet" href="css/shinayuu-alpha3.0.5-fixes.css?v=2.2.2">
+<link rel="stylesheet" href="css/shinayuu-alpha3.0.5-fixes.css?v=2.2.3">
 <style id="shinayuu-discord-settings-card-r6">
 .sy-discord-settings-card{position:relative;display:grid;gap:10px;overflow:hidden;margin:8px 0 2px;padding:12px;border:1px solid rgba(153,201,255,.19);border-radius:18px;background:linear-gradient(145deg,rgba(20,27,47,.82),rgba(7,11,21,.84));box-shadow:0 16px 42px rgba(0,0,0,.28),inset 0 1px 0 rgba(255,255,255,.08);backdrop-filter:blur(26px) saturate(1.35);-webkit-backdrop-filter:blur(26px) saturate(1.35);color:#fff;cursor:pointer}
 .sy-discord-settings-card:hover{border-color:rgba(144,214,255,.34);transform:translateY(-1px)}
@@ -90,6 +90,7 @@
 #discord-advanced-card .sy-discord-action span{overflow:hidden!important;text-overflow:ellipsis!important;white-space:nowrap!important}
 @media(max-width:560px){#discord-advanced-card .sy-discord-fields{grid-template-columns:1fr!important}#discord-advanced-card .sy-discord-connect-head{grid-template-columns:1fr!important}#discord-advanced-card .sy-discord-connect-head em{text-align:left!important}}
 </style>
+<link rel="stylesheet" href="css/studio.css?v=2.2.3"/>
 </head>
 <body>
 <div id="desktop-window-shell">
@@ -214,6 +215,107 @@
 
 <!-- Home Mineradio gốc + Home Dashboard 1.1.8.7; Discord Home Card vẫn được ẩn. -->
 <section id="empty-home" class="home-original-layout" aria-label="Trang chủ ShinaYuu Music">
+
+  <div id="studio" data-i18n-skip hidden>
+    <aside class="st-side">
+      <div class="st-wordmark">
+        <svg viewBox="0 0 42 40" aria-hidden="true">
+          <defs><linearGradient id="studio-logo" x2="1" y2="1"><stop stop-color="#81dcff"/><stop offset=".52" stop-color="#a28bff"/><stop offset="1" stop-color="#f2a7ed"/></linearGradient></defs>
+          <path stroke="url(#studio-logo)" stroke-width="5.5" d="M4 20v5M12 13v18M20 5v30M28 11v15M36 15v4"/>
+        </svg>
+        <b>ShinaYuu</b>
+      </div>
+      <nav>
+        <button type="button" data-action="home" aria-label="Trang chủ" data-label-en="Home" aria-current="page"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M3 10 12 2.7 21 10v9q0 2-2 2h-4.5v-7h-5v7H5q-2 0-2-2Z"/></svg><span data-en="Home">Trang chủ</span></button>
+        <button type="button" data-action="discover" aria-label="Khám phá" data-label-en="Explore"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M22 12a10 10 0 1 1-20 0 10 10 0 0 1 20 0M16.5 7.5l-3 6-6 3 3-6Z"/></svg><span data-en="Explore">Khám phá</span></button>
+        <button type="button" data-action="stage" aria-label="Sân khấu 3D" data-label-en="3D stage"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M12 2 2.5 7.5v10L12 23l9.5-5.5v-10L12 2ZM2.5 7.5 12 13l9.5-5.5M12 13v10"/></svg><span data-en="3D stage">Sân khấu 3D</span></button>
+        <h3 data-en="Library">Thư viện</h3>
+        <button type="button" data-action="heart" aria-label="Yêu thích" data-label-en="Liked music"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M12 21C9 18 2 14 2 8.5 2 3 8 1 12 6c4-5 10-3 10 2.5C22 14 15 18 12 21Z"/></svg><span data-en="Liked music">Yêu thích</span></button>
+        <button type="button" data-action="history" aria-label="Nghe gần đây" data-label-en="Recently played"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M3 4v6h6M3 10a9 9 0 1 1 .8 6M12 7v5l3 2"/></svg><span data-en="Recently played">Nghe gần đây</span></button>
+        <button type="button" data-action="lists" aria-label="Playlist của tôi" data-label-en="My playlists"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M2 5h12M2 10h9M2 15h6M16 17a3 3 0 1 1-6 0 3 3 0 1 1 6 0V6l5 2v3"/></svg><span data-en="My playlists">Playlist của tôi</span></button>
+        <button type="button" data-action="local" aria-label="Nhạc trên máy" data-label-en="Local music"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M2 7V6a2 2 0 0 1 2-2h5l2.5 3H20a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2ZM2 10h20"/></svg><span data-en="Local music">Nhạc trên máy</span></button>
+      </nav>
+      <div class="st-options">
+        <button type="button" data-action="motion" aria-label="Hiệu ứng 3D" data-label-en="3D motion" role="switch" aria-checked="true"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M2 12h4l3-9 5 18 3-9h5"/></svg><span data-en="3D motion">Hiệu ứng 3D</span><i></i></button>
+        <button type="button" data-action="classic" aria-label="Giao diện cũ" data-label-en="Classic home"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M3 4h6v6H3ZM14 4h7v6h-7ZM3 15h6v6H3ZM14 15h7v6h-7Z"/></svg><span data-en="Classic home">Giao diện cũ</span></button>
+      </div>
+    </aside>
+    <div class="st-top">
+      <button type="button" data-action="import" aria-label="Nhập nhạc" data-label-en="Import"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M4 14v4q0 2 2 2h12q2 0 2-2v-4M12 15V3m-5 5 5-5 5 5"/></svg><span data-en="Import">Nhập nhạc</span></button>
+      <button type="button" data-action="language" aria-label="Switch to English" data-label-en="Chuyển sang tiếng Việt">VI</button>
+    </div>
+    <main class="st-main">
+      <section class="st-hero">
+        <div class="st-copy">
+          <div class="st-eyebrow"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M2 10v4M6 6v12M10 3v18M14 8v8M18 5v14M22 10v4"/></svg><span data-en="Made for you">Dành cho bạn</span></div>
+          <h1>Daily Mix<svg class="st-solid" aria-hidden="true" viewBox="0 0 24 24"><path d="M13 1c1 8 2 9 10 10-8 1-9 2-10 10-1-8-2-9-10-10 8-1 9-2 10-10Zm-9 14c.3 3.2.8 3.7 4 4-3.2.3-3.7.8-4 4-.3-3.2-.8-3.7-4-4 3.2-.3 3.7-.8 4-4Z"/></svg></h1>
+          <p data-en="Discover a new mix tailored to your taste.">Khám phá giai điệu hợp gu bạn mỗi ngày.</p>
+          <div class="st-actions">
+            <button type="button" data-action="daily" aria-label="Nghe ngay" data-label-en="Listen now"><svg class="st-solid" aria-hidden="true" viewBox="0 0 24 24"><path d="M6 4.5Q6 2.5 8 3.5L21 11Q22.6 12 21 13L8 20.5Q6 21.5 6 19.5Z"/></svg><span data-en="Listen now">Nghe ngay</span></button>
+            <button type="button" data-action="recommend" aria-label="Xem gợi ý" data-label-en="Browse picks"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M3 5h17M3 11h11M3 17h8M17 14v7l5-3.5Z"/></svg><span data-en="Browse picks">Xem gợi ý</span></button>
+          </div>
+        </div>
+        <button type="button" class="st-object" data-action="tracks" aria-label="Danh sách Daily Mix" data-label-en="Daily Mix tracklist">
+          <span class="st-model"><span class="st-disc"></span><span class="st-jacket"></span></span>
+        </button>
+      </section>
+      <section class="st-discover">
+        <header><h2><span data-en="Explore by mood">Khám phá theo tâm trạng</span></h2>
+          <button type="button" data-action="left" aria-label="Chủ đề trước" data-label-en="Previous mood"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M14.5 6 8.5 12l6 6"/></svg></button>
+          <button type="button" data-action="right" aria-label="Chủ đề tiếp theo" data-label-en="Next mood"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M9.5 6l6 6-6 6"/></svg></button>
+        </header>
+        <div class="st-albums">
+          <button type="button" data-query="Lofi chill beats">
+            <span class="st-art st-art-0"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M2 10v4M6 6v12M10 3v18M14 8v8M18 5v14M22 10v4"/></svg></span>
+            <strong>Lofi Chill</strong><small data-en="Unwind">Thư giãn</small>
+          </button>
+          <button type="button" data-query="J-Pop anime hits">
+            <span class="st-art st-art-1"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M2 10v4M6 6v12M10 3v18M14 8v8M18 5v14M22 10v4"/></svg></span>
+            <strong>J-Pop</strong><small data-en="Uplifting">Tươi sáng</small>
+          </button>
+          <button type="button" data-query="Deep focus ambient">
+            <span class="st-art st-art-2"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M2 10v4M6 6v12M10 3v18M14 8v8M18 5v14M22 10v4"/></svg></span>
+            <strong>Deep Focus</strong><small data-en="Concentration">Tập trung</small>
+          </button>
+          <button type="button" data-query="Drift phonk">
+            <span class="st-art st-art-3"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M2 10v4M6 6v12M10 3v18M14 8v8M18 5v14M22 10v4"/></svg></span>
+            <strong>Phonk</strong><small data-en="Energize">Năng lượng</small>
+          </button>
+          <button type="button" data-query="Soft relaxing piano">
+            <span class="st-art st-art-4"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M2 10v4M6 6v12M10 3v18M14 8v8M18 5v14M22 10v4"/></svg></span>
+            <strong>Soft Piano</strong><small data-en="Peaceful">Bình yên</small>
+          </button>
+          <button type="button" data-query="Japanese city pop">
+            <span class="st-art st-art-5"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M2 10v4M6 6v12M10 3v18M14 8v8M18 5v14M22 10v4"/></svg></span>
+            <strong>City Pop</strong><small data-en="Nostalgic">Hoài niệm</small>
+          </button>
+        </div>
+      </section>
+    </main>
+    <footer class="st-dock">
+      <div class="st-meta">
+        <button type="button" data-action="stage" aria-label="Mở sân khấu" data-label-en="Open stage" class="st-cover"><img hidden alt=""></button>
+        <div><strong><span data-en="Nothing playing">Chưa phát nhạc</span><span class="st-song" hidden></span></strong><small>ShinaYuu Music</small></div>
+        <button type="button" data-action="like" aria-label="Yêu thích" data-label-en="Like"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M12 21C9 18 2 14 2 8.5 2 3 8 1 12 6c4-5 10-3 10 2.5C22 14 15 18 12 21Z"/></svg></button>
+      </div>
+      <div class="st-player">
+        <div class="st-transport">
+          <button type="button" data-action="mode" aria-label="Chế độ phát" data-label-en="Play mode"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M17 2l4 4-4 4M3 11V9a4 4 0 0 1 4-4h14M7 22l-4-4 4-4M21 13v2a4 4 0 0 1-4 4H3"/></svg></button>
+          <button type="button" data-action="prev" aria-label="Bài trước" data-label-en="Previous"><svg class="st-solid" aria-hidden="true" viewBox="0 0 24 24"><path d="M4 4h2.5v16H4zM20 4v16L7 12z"/></svg></button>
+          <button type="button" data-action="play" aria-label="Phát hoặc tạm dừng" data-label-en="Play or pause"><svg class="st-solid" aria-hidden="true" viewBox="0 0 24 24"><path d="M6 4.5Q6 2.5 8 3.5L21 11Q22.6 12 21 13L8 20.5Q6 21.5 6 19.5Z"/></svg><svg class="st-solid" aria-hidden="true" viewBox="0 0 24 24"><path d="M5 4h5v16H5ZM14 4h5v16h-5Z"/></svg></button>
+          <button type="button" data-action="next" aria-label="Bài tiếp theo" data-label-en="Next"><svg class="st-solid" aria-hidden="true" viewBox="0 0 24 24"><path d="M17.5 4H20v16h-2.5zM4 4v16l13-8z"/></svg></button>
+          <button type="button" data-action="queue" aria-label="Hàng chờ" data-label-en="Queue"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M3 5h17M3 11h11M3 17h8M17 14v7l5-3.5Z"/></svg></button>
+        </div>
+        <div class="st-timeline"><time>0:00</time><input type="range" min="0" max="1" value="0" step="0.01" aria-label="Tua bài" data-label-en="Seek" disabled><time>0:00</time></div>
+      </div>
+      <div class="st-tools">
+        <button type="button" data-action="volume" aria-label="Bật hoặc tắt tiếng" data-label-en="Mute or unmute"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M3 9h4l5-4v14l-5-4H3ZM16 9a4 4 0 0 1 0 6M19 5.5a9 9 0 0 1 0 13"/></svg><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M3 9h4l5-4v14l-5-4H3ZM16 9l6 6m-6 0 6-6"/></svg></button>
+        <input type="range" min="0" max="1" value="1" step="0.01" aria-label="Âm lượng" data-label-en="Volume">
+        <button type="button" data-action="stage" aria-label="Mở sân khấu" data-label-en="Open stage"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M3 9V4h5m8 0h5v5M3 15v5h5m8 0h5v-5"/></svg></button>
+      </div>
+    </footer>
+  </div>
+  <button type="button" id="studio-restore" hidden>Studio 3D</button>
   <div class="empty-home-shell">
     <div class="home-hero" aria-live="polite">
       <div class="daily-review-card">
@@ -830,6 +932,7 @@
 <span>Thông số nâng cao</span><span class="arrow">▶</span>
 </div>
 <div class="fx-advanced-body">
+<div id="shinayuu-native-slot"></div>
 <div class="fx-section-label">Discord Rich Presence</div>
 <div class="sy-discord-settings-card" id="discord-advanced-card" data-discord-settings-trigger="1" tabindex="0" role="button" aria-label="Discord settings">
   <div class="sy-discord-settings-glow" aria-hidden="true"></div>
@@ -1661,15 +1764,16 @@ Có thể không dùng mốc thời gian; mỗi dòng sẽ tự dàn theo thời
 </div>
 </div>
 <script src="js/shinayuu-i18n.js"></script>
-<script src="js/shinayuu-index-bundle.js?v=2.2.2"></script>
-<script src="js/shinayuu-home-smart-queue.js?v=2.2.2"></script>
-<script src="js/shinayuu-v2-native.js?v=2.2.2"></script>
-<script src="js/shinayuu-background-media-library.js?v=2.2.2"></script>
-<script src="js/shinayuu-alpha2-features.js?v=2.2.2"></script>
+<script src="js/shinayuu-index-bundle.js?v=2.2.3"></script>
+<script src="js/shinayuu-home-smart-queue.js?v=2.2.3"></script>
+<script src="js/shinayuu-v2-native.js?v=2.2.3"></script>
+<script src="js/shinayuu-background-media-library.js?v=2.2.3"></script>
+<script src="js/shinayuu-alpha2-features.js?v=2.2.3"></script>
 <script src="js/shinayuu-ui-v6.js"></script>
-<script src="spotify-direct-player.js?v=2.2.2"></script>
-<script src="js/shinayuu-2.0.15-foreground-prewarm.js?v=2.2.2"></script>
-<script src="js/shinayuu-alpha3.0.4-ui.js?v=2.2.2"></script>
-<script src="js/shinayuu-alpha3.0.5-fixes.js?v=2.2.2"></script>
+<script src="spotify-direct-player.js?v=2.2.3"></script>
+<script src="js/shinayuu-2.0.15-foreground-prewarm.js?v=2.2.3"></script>
+<script src="js/shinayuu-alpha3.0.4-ui.js?v=2.2.3"></script>
+<script src="js/shinayuu-alpha3.0.5-fixes.js?v=2.2.3"></script>
+<script src="js/studio.js?v=2.2.3"></script>
 </body>
 </html>

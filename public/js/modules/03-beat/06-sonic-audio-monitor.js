@@ -34,6 +34,7 @@ var sonicAudioMonitorState = {
   meta: null,
   frame: null,
   panelOpen: false,
+  inView: true,
   raf: 0,
   lastDrawAt: 0,
   lastOnsetAt: 0,
@@ -622,15 +623,27 @@ function getSonicAudioMonitorSnapshot() {
   };
 }
 
+// The analyser feeds the 3D scene even with the console closed. Suspend only
+// the spectrum's canvas and DOM work, preserving the user's expanded state.
+function syncSonicAudioMonitorDrawing() {
+  var state = sonicAudioMonitorState;
+  var consolePanel = document.getElementById('fx-panel');
+  var consoleOpen = !consolePanel || consolePanel.classList.contains('show') || consolePanel.classList.contains('peek');
+  if (!state.panelOpen || !state.inView || !consoleOpen || document.hidden) {
+    if (state.raf) cancelAnimationFrame(state.raf);
+    state.raf = 0;
+  } else if (!state.raf) {
+    state.raf = requestAnimationFrame(drawSonicAudioMonitorPanel);
+  }
+}
+
 function drawSonicAudioMonitorPanel() {
+  sonicAudioMonitorState.raf = 0;
   var panel = document.getElementById('sonic-audio-monitor-panel');
   var canvas = document.getElementById('sonic-audio-monitor-canvas');
   var meter = document.getElementById('sonic-audio-meter-fill');
   var label = document.getElementById('sonic-audio-monitor-label');
-  if (!canvas || !panel || !sonicAudioMonitorState.panelOpen) {
-    sonicAudioMonitorState.raf = 0;
-    return;
-  }
+  if (!canvas || !panel || !sonicAudioMonitorState.panelOpen || document.hidden) return;
   var now = performance.now();
   if (now - sonicAudioMonitorState.lastDrawAt < 48) {
     sonicAudioMonitorState.raf = requestAnimationFrame(drawSonicAudioMonitorPanel);
@@ -695,9 +708,7 @@ function setSonicAudioMonitorPanelOpen(open) {
   var btn = document.getElementById('sonic-audio-monitor-toggle');
   if (panel) panel.classList.toggle('open', sonicAudioMonitorState.panelOpen);
   if (btn) btn.classList.toggle('active', sonicAudioMonitorState.panelOpen);
-  if (sonicAudioMonitorState.panelOpen && !sonicAudioMonitorState.raf) {
-    sonicAudioMonitorState.raf = requestAnimationFrame(drawSonicAudioMonitorPanel);
-  }
+  syncSonicAudioMonitorDrawing();
 }
 
 function toggleSonicAudioMonitorPanel(force) {
@@ -710,9 +721,7 @@ function refreshSonicAudioMonitorUi() {
   var autoToggle = document.getElementById('t-sonicAudioAutoTrack');
   if (monitorToggle && typeof fx !== 'undefined') monitorToggle.classList.toggle('on', fx.sonicAudioMonitorEnabled !== false);
   if (autoToggle && typeof fx !== 'undefined') autoToggle.classList.toggle('on', fx.sonicAudioAutoTrack !== false);
-  if (sonicAudioMonitorState.panelOpen && !sonicAudioMonitorState.raf) {
-    sonicAudioMonitorState.raf = requestAnimationFrame(drawSonicAudioMonitorPanel);
-  }
+  syncSonicAudioMonitorDrawing();
 }
 
 function bindSonicAudioMonitorControls() {
@@ -723,6 +732,23 @@ function bindSonicAudioMonitorControls() {
       e.preventDefault();
       toggleSonicAudioMonitorPanel();
     });
+    document.addEventListener('visibilitychange', syncSonicAudioMonitorDrawing);
+    // On desktop the console can remain on-screen at opacity zero, so its
+    // class is authoritative even if the monitor still intersects the viewport.
+    var consolePanel = document.getElementById('fx-panel');
+    if (consolePanel && typeof MutationObserver === 'function') {
+      new MutationObserver(syncSonicAudioMonitorDrawing).observe(consolePanel, {
+        attributes: true, attributeFilter: ['class']
+      });
+    }
+    var monitor = document.getElementById('sonic-audio-monitor');
+    if (monitor && typeof IntersectionObserver === 'function') {
+      sonicAudioMonitorState.inView = false;
+      new IntersectionObserver(function (entries) {
+        sonicAudioMonitorState.inView = entries[entries.length - 1].isIntersecting;
+        syncSonicAudioMonitorDrawing();
+      }).observe(monitor);
+    }
   }
   refreshSonicAudioMonitorUi();
 }
