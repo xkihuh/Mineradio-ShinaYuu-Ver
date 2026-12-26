@@ -487,7 +487,9 @@ function createProvider(options = {}) {
   async function fetchForVideo(videoId, context = {}) {
     const id = String(videoId || '').trim();
     if (!id) return null;
-    const cached = cache.get(id);
+    const languages = context.languages || options.languages || [];
+    const key = JSON.stringify([id, languages]);
+    const cached = cache.get(key);
     if (cached && Date.now() - cached.at < ttlMs) return cached.value;
 
     const getInfo = context.getInfo || options.getInfo;
@@ -497,11 +499,10 @@ function createProvider(options = {}) {
     let info;
     try { info = await getInfo(id); } catch (error) {
       if (context.log !== false) console.warn('[YouTubeCaptions] yt-dlp metadata unavailable:', error.message || String(error));
-      cache.set(id, { at: Date.now(), value: null });
+      cache.set(key, { at: Date.now(), value: null });
       return null;
     }
 
-    const languages = context.languages || options.languages || [];
     const tracks = captionTrackCandidates(info, { languages }).slice(0, 12);
     let bestLineTimed = null;
 
@@ -540,7 +541,7 @@ function createProvider(options = {}) {
           },
         };
         if (wordSynced) {
-          cache.set(id, { at: Date.now(), value: result });
+          cache.set(key, { at: Date.now(), value: result });
           return result;
         }
         if (!bestLineTimed) bestLineTimed = result;
@@ -549,7 +550,7 @@ function createProvider(options = {}) {
       }
     }
 
-    cache.set(id, { at: Date.now(), value: bestLineTimed });
+    cache.set(key, { at: Date.now(), value: bestLineTimed });
     return bestLineTimed;
   }
 

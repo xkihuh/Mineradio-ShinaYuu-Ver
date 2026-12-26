@@ -45,9 +45,13 @@ test('Renderer accepts and prefers YouTube stream-token proxy URLs, including al
   const playback = read('public/js/modules/05-playback/13-playback-start-audio.js');
   assert.match(playback, /data\.url \|\| data\.proxyUrl \|\| data\.spotifyUri/);
   assert.match(playback, /opts\.preResolvedPlaybackData && \(opts\.preResolvedPlaybackData\.url \|\| opts\.preResolvedPlaybackData\.proxyUrl\)/);
-  assert.match(playback, /var proxyAudioUrl = opts\.preloadedProxyAudioUrl \|\| data\.proxyUrl \|\| '\/api\/audio\?url=' \+/);
+  assert.match(playback, /var proxyAudioUrl = opts\.preloadedProxyAudioUrl \|\| playbackMediaUrlFromDescriptor\(data\)/);
   assert.match(playback, /if \(!data \|\| \(!data\.url && !data\.proxyUrl\)\) return false;/);
-  assert.match(playback, /var proxyAudioUrl = data\.proxyUrl \|\| '\/api\/audio\?url=' \+/);
+  assert.match(playback, /var proxyAudioUrl = playbackMediaUrlFromDescriptor\(data\)/);
+  const helper = playback.match(/^function playbackMediaUrlFromDescriptor\(data\) \{[^]*?^}/m)[0];
+  const resolve = require('node:vm').runInNewContext('(' + helper + ')');
+  assert.equal(resolve({ url: 'https://example.invalid', proxyUrl: '/api/audio?token=1' }), '/api/audio?token=1');
+  assert.equal(resolve({ url: 'https://example.invalid' }), '/api/audio?url=https%3A%2F%2Fexample.invalid');
 });
 
 test('Spotify-facing playback and playlist source files are not part of the YouTube repair patch', () => {

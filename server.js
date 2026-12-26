@@ -4230,6 +4230,7 @@ async function handleModernMusicRoute(req, res, url, pn) {
         || Math.abs(Number(hostState.durationMs) - requestedDurationMs) <= 4000;
       const rendererCurrentTrackId = String(url.searchParams.get('currentTrackId') || '').trim();
       const currentTrackId = rendererCurrentTrackId || (hostState && hostState.alive && hostDurationMatches
+        && (!id || id === hostState.currentTrackId)
         ? hostState.currentTrackId
         : '');
       const data = await musicProviders.lyricsFor(id, youtube ? 'youtube' : 'spotify', {
@@ -4237,10 +4238,10 @@ async function handleModernMusicRoute(req, res, url, pn) {
         artist: url.searchParams.get('artist') || '',
         album: url.searchParams.get('album') || '',
         duration: url.searchParams.get('duration') || '',
-        sourceType: youtube ? (url.searchParams.get('sourceType') || 'music') : '',
-        // Use the exact ID reported by the live Spotify SDK when its duration
-        // matches the requested song. This fixes market relinking without ever
-        // reusing a stale ID from the previously played track.
+        language: (url.searchParams.get('language') || '').slice(0, 32),
+        sourceType: youtube ? (pn.includes('/youtube-video/') ? 'video' : (url.searchParams.get('sourceType') || 'music')) : '',
+        // Prefetch may target a different track with the same duration.
+        // Only trust a relink explicitly supplied by this track's renderer.
         currentTrackId,
       });
       sendJSON(res, data);

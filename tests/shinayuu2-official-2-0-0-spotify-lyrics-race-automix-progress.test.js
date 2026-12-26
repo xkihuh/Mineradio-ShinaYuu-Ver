@@ -28,13 +28,14 @@ test('lyric cache never delays the provider request and late cache cannot overwr
   assert.match(parser, /if \(hasUsableLyricLines\(originalLyricsState && originalLyricsState\.lines\)\) return;/);
 });
 
-test('Spotify lyrics retain QQ and NetEase priority without a long blank window', () => {
+test('Spotify starts QQ and NetEase alongside native lyrics and accepts timed lines before plain text', () => {
   const providers = read('music-providers.js');
   assert.match(providers, /\['qq', 'netease'\]/);
-  assert.match(providers, /setTimeout\(\(\) => resolve\(null\), 220\)/);
-  assert.match(providers, /setTimeout\(\(\) => resolve\(null\), 520\)/);
-  assert.match(providers, /setTimeout\(\(\) => resolve\(null\), 180\)/);
-  assert.doesNotMatch(providers, /setTimeout\(\(\) => resolve\(null\), 620\)/);
+  const start = providers.indexOf('const primaryCrossPromise = crossProviderLyricsFor(');
+  const race = providers.indexOf('const nativeFirst = await Promise.race(', start);
+  assert.ok(start > 0 && race > start);
+  assert.match(providers.slice(race, race + 300), /setTimeout\(\(\) => resolve\(null\), 220\)/);
+  assert.match(providers.slice(race), /if \(timed\) return timed;[\s\S]{1,350}spotifyPlainFallback =/);
 });
 
 test('progress uses a VSync ticker and a compositor-only AutoMix handoff', () => {

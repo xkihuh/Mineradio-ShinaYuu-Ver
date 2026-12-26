@@ -4124,9 +4124,9 @@ const YOUTUBE_MUSIC_LYRICS_MISS_TTL = 5 * 60 * 1000;
 
 function normalizeYouTubeMusicLyricsText(value) {
   let text = '';
-  if (value && typeof value.toString === 'function') text = value.toString();
-  else text = String(value || '');
-  if (text === 'N/A') text = '';
+  if (Array.isArray(value?.runs)) text = value.runs.map(run => run.text || '').join('');
+  else text = String(value?.text ?? value ?? '');
+  if (text === 'N/A' || text === '[object Object]') text = '';
   return text
     .replace(/\r/g, '')
     .replace(/[\u200b\u200c\u200d\ufeff]/g, '')
@@ -4138,9 +4138,22 @@ function normalizeYouTubeMusicLyricsText(value) {
 
 function normalizeYouTubeMusicLyricsShelf(shelf, videoId = '') {
   if (!shelf || typeof shelf !== 'object') return null;
-  const plainLyric = normalizeYouTubeMusicLyricsText(shelf.description);
+  const timed = shelf.timedLyricsData?.timedLyricsData || shelf.timedLyricsData || shelf.lines;
+  const lines = Array.isArray(timed) ? timed.map((row) => ({
+    ms: row?.startTimeMs ?? row?.cueRange?.startTimeMilliseconds,
+    text: normalizeYouTubeMusicLyricsText(row?.lyricLine || row?.words || row?.text),
+  })).filter(row => row.text) : [];
+  const plainLyric = normalizeYouTubeMusicLyricsText(shelf.description) || lines.map(row => row.text).join('\n');
   if (!plainLyric) return null;
   const footer = normalizeYouTubeMusicLyricsText(shelf.footer);
+  // Only explicit millisecond cues from this exact shelf are timestamps.
+  if (lines.length && lines.every(row => /^\d+$/.test(String(row.ms)))) {
+    const lyric = lines.map(row => spotifyLyricsTimestamp(row.ms) + row.text).join('\n');
+    if (crossProviderLyrics.validLyricTimeline(lyric, 0)) {
+      return { lyric, plainLyric, tlyric: '', yrc: '', syncType: 'LINE_SYNCED',
+        source: 'youtube-music-native', videoId: String(videoId), provider: footer || 'YouTube Music' };
+    }
+  }
   return {
     lyric: '',
     tlyric: '',
@@ -5474,7 +5487,7 @@ async function spotifyYoutubeLyricsFallback(metadata = {}, query = {}) {
   const artist = String(metadata.artist || query.artist || '').trim();
   if (!track || !artist) return null;
   const durationSeconds = lyricSync.normalizeDurationSeconds(metadata.duration || metadata.durationMs || query.duration || 0);
-  const cacheKey = String(metadata.spotifyId || metadata.currentTrackId || metadata.isrc || `${track}|${artist}|${durationSeconds}`).toLowerCase();
+  const cacheKey = JSON.stringify([metadata.currentTrackId, metadata.spotifyId, metadata.isrc, track, artist, durationSeconds, query.language]);
   const cached = spotifyYoutubeLyricsCache.get(cacheKey);
   if (cached && Date.now() - cached.at < (cached.value ? 30 * 60 * 1000 : 4 * 60 * 1000)) {
     return cached.value ? { ...cached.value } : null;
@@ -5499,7 +5512,7 @@ async function spotifyYoutubeLyricsFallback(metadata = {}, query = {}) {
     // Keep the duration/version rejection in scoreSpotifyYoutubeReference,
     // but do not require an unrealistically perfect artist string. Spotify
     // often returns multi-artist credits while YouTube Music uses one channel.
-    .filter((item) => item.score >= 90)
+    .filter(({ candidate, score }) => score >= 90 && recordingFits(candidate, metadata))
     .sort((a, b) => b.score - a.score)
     .slice(0, 8);
 
@@ -5625,6 +5638,23 @@ async function fastFetchLrclibJson(pathname, params, timeoutMs = 2400) {
   }
 }
 
+// A high fuzzy search score alone cannot distinguish a studio master from
+// a cover, live version or edit. Check identity and duration independently.
+function recordingFits(candidate, metadata) {
+  const match = crossProviderLyrics.durationCompatibility(candidate.duration, metadata.duration);
+  return match.known && match.compatible && crossProviderLyrics.recordingIdentityMatches({
+    name: candidate.trackName || candidate.name || candidate.title,
+    artist: candidate.artistName || candidate.artist,
+    isrc: candidate.isrc,
+  }, metadata);
+}
+
+function hasVerifiedCues(value, duration) {
+  if (!value || value.timingSafe === false) return false;
+  if (value.yrc) return crossProviderLyrics.validLyricTimeline(value.yrc, duration, true, Boolean(value.caption));
+  return Boolean(value.lyric && crossProviderLyrics.validLyricTimeline(value.lyric, duration));
+}
+
 function normalizeFastLrclibSpotifyResult(candidate, metadata = {}) {
   if (!candidate || typeof candidate !== 'object') return null;
   const durationMatch = lyricSync.durationCompatibility(candidate.duration, metadata.duration);
@@ -5634,8 +5664,9 @@ function normalizeFastLrclibSpotifyResult(candidate, metadata = {}) {
     album: metadata.album,
     durationSeconds: metadata.duration,
   });
-  if (score < 48 || !durationMatch.compatible) return null;
-  const lyric = String(candidate.syncedLyrics || '');
+  if (score < 48 || !durationMatch.compatible || !recordingFits(candidate, metadata)) return null;
+  const lyric = crossProviderLyrics.validLyricTimeline(candidate.syncedLyrics, metadata.duration)
+    ? String(candidate.syncedLyrics) : '';
   const plainLyric = String(candidate.plainLyrics || '').trim();
   if (!lyric && !plainLyric) return null;
   return {
@@ -5663,7 +5694,8 @@ async function spotifyFastLrclibLyrics(metadata = {}) {
   const track = String(metadata.track || '').trim();
   const artist = String(metadata.artist || '').trim();
   if (!track || !artist) return null;
-  const key = normalizeLyricMatchText([track, artist, metadata.album || '', Math.round(Number(metadata.duration || 0))].join('|'));
+  const key = JSON.stringify([metadata.currentTrackId, metadata.spotifyId, metadata.isrc, track, artist,
+    metadata.album, metadata.duration]);
   const cached = spotifyFastLyricsCache.get(key);
   if (cached) {
     const ttl = cached.value ? 30 * 60 * 1000 : 90 * 1000;
@@ -5790,7 +5822,8 @@ async function youtubeMusicLyricsReference(metadata = {}, query = {}) {
   const target = { track, artist, duration: durationMs };
   const ranked = candidates
     .map((candidate) => ({ candidate, score: scoreSpotifyYoutubeReference(candidate, target) }))
-    .filter((item) => item.score >= 96)
+    .filter(({ candidate, score }) => score >= 96 &&
+      crossProviderLyrics.recordingIdentityMatches(candidate, target))
     .sort((a, b) => b.score - a.score);
   const best = ranked[0] || null;
   const value = best ? {
@@ -5888,7 +5921,7 @@ async function lyricsFor(id, provider, query = {}) {
   const artistName = String(meta.artist || query.artist || '').trim();
   const albumName = String(meta.album || query.album || '').trim();
   const rawDuration = Number(meta.duration || query.duration || 0);
-  const duration = Math.round(rawDuration / (rawDuration > 10000 ? 1000 : 1));
+  const duration = rawDuration / (rawDuration > 10000 ? 1000 : 1);
   const metadata = {
     track: trackName,
     artist: artistName,
@@ -5906,10 +5939,10 @@ async function lyricsFor(id, provider, query = {}) {
     : 'music';
   if (provider === 'youtube') metadata.youtubeSourceType = youtubeSourceType;
 
-  // ShinaYuu's lyrics pipeline owns source selection. QQ and NetEase are
-  // the primary lyrics tier for every playback source. Start Spotify's exact
-  // session lookup at the same time so a provider timeout never adds a second
-  // serial wait before lyrics can appear.
+  // Run independent lookups together. The playback provider gets a short
+  // first chance to supply timed lines for the precise recording.
+  const musicShelf = provider === 'youtube' && id
+    ? youtubeMusicNativeLyrics(id).catch(() => null) : Promise.resolve(null);
   const spotifyNativePromise = provider === 'spotify'
     ? spotifyNativeLyrics(metadata.currentTrackId || metadata.spotifyId || id, metadata).catch(() => null)
     : null;
@@ -5930,12 +5963,31 @@ async function lyricsFor(id, provider, query = {}) {
       return null;
     })
     : null;
+  // For a normal YouTube MV, exact captions from the selected video outrank
+  // every borrowed timestamp source. The lookup has already been running beside
+  // QQ/NetEase, so this bounded wait normally adds no visible delay.
+  if (provider === 'youtube' && youtubeSourceType === 'video' && exactVideoCaptionPromise) {
+    const exactCaption = await Promise.race([
+      exactVideoCaptionPromise,
+      new Promise((resolve) => setTimeout(() => resolve(null), 950)),
+    ]);
+    if (exactCaption && exactCaption.exactVideoTiming && hasVerifiedCues(exactCaption, duration)) {
+      return {
+        ...exactCaption,
+        metadataProvider: 'youtube-video',
+        metadata,
+        match: { score: 100, duration, source: 'exact-selected-video-caption' },
+        exactVideoTiming: true,
+      };
+    }
+  }
+
   let primaryCrossLyrics = null;
+  let spotifyPlainFallback = null;
 
   if (provider === 'spotify') {
-    const usablePrimary = (value) => value && value.timingSafe && (value.yrc || value.lyric);
-    const usableTimed = (value) => value && (value.yrc || value.lyric);
-    const usableAny = (value) => value && (value.lyric || value.plainLyric || value.yrc);
+    const usablePrimary = (value) => value && value.timingSafe && hasVerifiedCues(value, duration);
+    const usableTimed = (value) => hasVerifiedCues(value, duration);
     const wrapPrimary = (value) => ({
       ...value,
       metadataProvider: 'spotify',
@@ -5950,50 +6002,35 @@ async function lyricsFor(id, provider, query = {}) {
       },
     });
 
-    // QQ/NetEase own a short synchronized-lyrics head start. Spotify native and
-    // duration-checked LRCLIB are already running in parallel; the short window
-    // preserves source priority without making Spotify appear lyric-less.
-    const primaryFirst = await Promise.race([
-      primaryCrossPromise.then((value) => usablePrimary(value) ? value : null),
+    const nativeFirst = await Promise.race([
+      spotifyNativePromise,
       new Promise((resolve) => setTimeout(() => resolve(null), 220)),
     ]);
-    if (primaryFirst) return wrapPrimary(primaryFirst);
-
-    // Prefer a synchronized result. This prevents a fast unsynced response from
-    // hiding a correct line-timed QQ/NE or Spotify result that arrives moments later.
-    const timedResult = await Promise.race([
-      Promise.any([
-        primaryCrossPromise.then((value) => usablePrimary(value) ? { kind: 'primary', value } : Promise.reject(new Error('NO_PRIMARY_TIMED_LYRIC'))),
-        spotifyNativePromise.then((value) => usableTimed(value) ? { kind: 'native', value } : Promise.reject(new Error('NO_NATIVE_TIMED_LYRIC'))),
-        spotifyFastLrclibPromise.then((value) => usableTimed(value) ? { kind: 'lrclib', value } : Promise.reject(new Error('NO_LRCLIB_TIMED_LYRIC'))),
-      ]).catch(() => null),
-      new Promise((resolve) => setTimeout(() => resolve(null), 520)),
-    ]);
-    if (timedResult && timedResult.kind === 'primary') return wrapPrimary(timedResult.value);
-    if (timedResult && timedResult.value) return timedResult.value;
-
-    // Never leave Spotify blank merely because a synchronized source is absent.
-    // Accept exact text now; the renderer estimates a temporary timeline while
-    // the normal retry/prefetch pipeline continues looking for timed lyrics.
-    const textResult = await Promise.race([
-      Promise.any([
-        primaryCrossPromise.then((value) => usableAny(value) ? { kind: 'primary', value } : Promise.reject(new Error('NO_PRIMARY_TEXT'))),
-        spotifyNativePromise.then((value) => usableAny(value) ? { kind: 'native', value } : Promise.reject(new Error('NO_NATIVE_TEXT'))),
-        spotifyFastLrclibPromise.then((value) => usableAny(value) ? { kind: 'lrclib', value } : Promise.reject(new Error('NO_LRCLIB_TEXT'))),
-      ]).catch(() => null),
-      new Promise((resolve) => setTimeout(() => resolve(null), 180)),
-    ]);
-    if (textResult && textResult.kind === 'primary') return wrapPrimary(textResult.value);
-    if (textResult && textResult.value) return textResult.value;
-
-    primaryCrossLyrics = await Promise.race([
-      primaryCrossPromise,
-      new Promise((resolve) => setTimeout(() => resolve(null), 40)),
-    ]);
+    if (usableTimed(nativeFirst)) return nativeFirst;
+    const firstTimed = Promise.any([
+      spotifyNativePromise.then(value => usableTimed(value) ? value : Promise.reject(new Error('NO_NATIVE_TIMING'))),
+      primaryCrossPromise.then(value => usablePrimary(value) ? wrapPrimary(value) : Promise.reject(new Error('NO_CATALOG_TIMING'))),
+      spotifyFastLrclibPromise.then(value => usableTimed(value) ? value : Promise.reject(new Error('NO_LRC_TIMING'))),
+    ]).catch(() => null);
+    // Plain text may be returned immediately by Spotify. Give slower timed
+    // catalogs their full request window before allowing a text-only fallback.
+    const timed = await Promise.race([firstTimed, new Promise(resolve => setTimeout(resolve, 2620))]);
+    if (timed) return timed;
+    const nativeText = nativeFirst || await Promise.race([spotifyNativePromise, new Promise(resolve => setTimeout(resolve, 90))]);
+    if (nativeText?.plainLyric) {
+      spotifyPlainFallback = { ...nativeText, lyric: '', yrc: '', tlyric: '', timingSafe: false };
+    }
+    primaryCrossLyrics = await Promise.race([primaryCrossPromise, new Promise(resolve => setTimeout(resolve, 90))]);
   } else {
+    if (youtubeSourceType === 'music') {
+      const native = await Promise.race([musicShelf, new Promise(resolve => setTimeout(resolve, 220))]);
+      if (native && native.videoId === String(id) && hasVerifiedCues(native, duration)) {
+        return { ...native, metadata, metadataProvider: 'youtube-music', exactVideoTiming: true };
+      }
+    }
     primaryCrossLyrics = await primaryCrossPromise;
   }
-  if (primaryCrossLyrics && primaryCrossLyrics.timingSafe && (primaryCrossLyrics.yrc || primaryCrossLyrics.lyric)) {
+  if (primaryCrossLyrics && primaryCrossLyrics.timingSafe && hasVerifiedCues(primaryCrossLyrics, duration)) {
     // YouTube Video may contain an intro, outro or edit that differs from the
     // QQ/NetEase album version. Keep QQ/NE as the primary lyric text source,
     // but run that text through ShinaYuu's exact-video forced aligner instead
@@ -6016,25 +6053,6 @@ async function lyricsFor(id, provider, query = {}) {
     }
   }
 
-  // For a normal YouTube MV, exact captions from the selected video outrank
-  // every borrowed timestamp source. The lookup has already been running beside
-  // QQ/NetEase, so this bounded wait normally adds no visible delay.
-  if (provider === 'youtube' && youtubeSourceType === 'video' && exactVideoCaptionPromise) {
-    const exactCaption = await Promise.race([
-      exactVideoCaptionPromise,
-      new Promise((resolve) => setTimeout(() => resolve(null), 950)),
-    ]);
-    if (exactCaption && exactCaption.exactVideoTiming && (exactCaption.yrc || exactCaption.lyric)) {
-      return {
-        ...exactCaption,
-        metadataProvider: 'youtube-video',
-        metadata,
-        match: { score: 100, duration, source: 'exact-selected-video-caption' },
-        exactVideoTiming: true,
-      };
-    }
-  }
-
   // YouTube Music keeps the previous fallback behaviour: use captions only when
   // QQ/NetEase and native music lyrics provide no usable text.
   if (provider === 'youtube' && youtubeSourceType !== 'video' && id && !(primaryCrossLyrics && (primaryCrossLyrics.plainLyric || primaryCrossLyrics.lyric || primaryCrossLyrics.yrc))) {
@@ -6044,7 +6062,7 @@ async function lyricsFor(id, provider, query = {}) {
         userAgent: UA,
         languages: [query.language, providerConfig().language, 'vi', 'en'].filter(Boolean),
       });
-      if (exactCaption && exactCaption.exactVideoTiming && (exactCaption.yrc || exactCaption.lyric)) {
+      if (exactCaption && exactCaption.exactVideoTiming && hasVerifiedCues(exactCaption, duration)) {
         return {
           ...exactCaption,
           metadataProvider: 'youtube-music',
@@ -6070,7 +6088,10 @@ async function lyricsFor(id, provider, query = {}) {
     // returned by yt.music.search for lyrics, metadata, playback and timing.
     // Only normal YouTube videos may borrow lyric text from a separately
     // matched YouTube Music song.
-    try { youtubeMusicLyric = await youtubeMusicNativeLyrics(id); } catch (_) { youtubeMusicLyric = null; }
+    youtubeMusicLyric = await musicShelf;
+    if (youtubeSourceType === 'music' && youtubeMusicLyric?.videoId === String(id) && hasVerifiedCues(youtubeMusicLyric, duration)) {
+      return { ...youtubeMusicLyric, metadata, metadataProvider: 'youtube-music', exactVideoTiming: true };
+    }
     if (youtubeSourceType === 'video' && (!youtubeMusicLyric || !youtubeMusicLyric.plainLyric)) {
       try {
         youtubeMusicLyric = await youtubeMusicReferenceLyrics(metadata, query);
@@ -6087,22 +6108,7 @@ async function lyricsFor(id, provider, query = {}) {
 
   if (!trackName) return { lyric: '', tlyric: '', yrc: '', source: 'lrclib', plainLyric: '', metadataProvider: provider, metadata };
 
-  // For Spotify playback, first request Spotify's own timed line data so the
-  // lyric line changes use the same timestamps as the Spotify client. Any
-  // rejection or unsupported track falls through to the existing LRCLIB path.
   let spotifyYoutubeFallback = null;
-  let spotifyPlainFallback = null;
-  if (provider === 'spotify') {
-    const spotifyTimed = await Promise.race([
-      Promise.any([
-        spotifyNativePromise.then((value) => value && (value.lyric || value.plainLyric) ? value : Promise.reject(new Error('NO_NATIVE_LYRIC'))),
-        spotifyFastLrclibPromise.then((value) => value && (value.lyric || value.plainLyric) ? value : Promise.reject(new Error('NO_FAST_LRCLIB_LYRIC'))),
-      ]).catch(() => null),
-      new Promise((resolve) => setTimeout(() => resolve(null), 260)),
-    ]);
-    if (spotifyTimed && (spotifyTimed.lyric || spotifyTimed.plainLyric)) return spotifyTimed;
-  }
-
   const candidates = [];
   const addCandidate = (item) => {
     if (!item || typeof item !== 'object') return;
@@ -6144,7 +6150,9 @@ async function lyricsFor(id, provider, query = {}) {
   // Reject a same-title remix/live/edit whose duration is too far from the
   // exact Spotify/YouTube track. A wrong version is the main cause of lyrics
   // running progressively ahead or behind the audible song.
-  const best = ranked.find((item) => item.score >= 48 && item.durationMatch.compatible) || null;
+  const qualified = ranked.filter(item => item.score >= 48 && item.durationMatch.compatible && recordingFits(item.candidate, metadata));
+  const best = qualified.find(item => crossProviderLyrics.validLyricTimeline(item.candidate.syncedLyrics, duration))
+    || qualified.find(item => item.candidate.plainLyrics) || null;
   const data = best ? best.candidate : {};
   const match = best ? {
     id: data.id || null,
@@ -6159,7 +6167,7 @@ async function lyricsFor(id, provider, query = {}) {
     ? String(youtubeMusicLyric.plainLyric || '').trim()
     : '';
   const baseResult = {
-    lyric: data.syncedLyrics || '',
+    lyric: crossProviderLyrics.validLyricTimeline(data.syncedLyrics, duration) ? data.syncedLyrics : '',
     tlyric: '',
     yrc: '',
     // Prefer the text attached to the exact YouTube Music video. LRCLIB synced
@@ -6190,7 +6198,11 @@ async function lyricsFor(id, provider, query = {}) {
       textOnly: !primaryCrossLyrics.timingSafe,
     } : undefined,
   };
-  if (primaryCrossLyrics && primaryCrossLyrics.tlyric && !baseResult.tlyric) baseResult.tlyric = primaryCrossLyrics.tlyric;
+  if (baseResult.lyric) {
+    // Never attach an unrelated translation or transcript to the timed lines.
+    baseResult.source = 'lrclib';
+    baseResult.plainLyric = data.plainLyrics || plainLyricForExactVideoAlignment({ lyric: baseResult.lyric });
+  }
 
   // Cross-provider Lyrics Broker: when the exact playback provider and
   // the primary QQ/NetEase tier does not provide synchronized lyrics, search Kugou and Qishui by
@@ -6201,7 +6213,7 @@ async function lyricsFor(id, provider, query = {}) {
   let crossLyrics = null;
   if (!baseResult.lyric) {
     crossLyrics = await crossProviderLyricsFor(metadata, provider, youtubeSourceType, query, ['kugou', 'qishui']);
-    if (crossLyrics && crossLyrics.timingSafe && (crossLyrics.yrc || crossLyrics.lyric)) {
+    if (youtubeSourceType !== 'video' && crossLyrics && crossLyrics.timingSafe && hasVerifiedCues(crossLyrics, duration)) {
       return {
         ...crossLyrics,
         metadataProvider: lyricMetadataProvider(provider, youtubeSourceType),
@@ -6221,7 +6233,7 @@ async function lyricsFor(id, provider, query = {}) {
       baseResult.source = crossLyrics.source || 'cross-provider-text';
       baseResult.match = crossLyrics.match || baseResult.match;
     }
-    if (crossLyrics && !baseResult.tlyric && crossLyrics.tlyric) baseResult.tlyric = crossLyrics.tlyric;
+
     if (crossLyrics) {
       baseResult.crossProviderLyrics = {
         textProvider: crossLyrics.lyricTextProvider || '',
@@ -6239,7 +6251,7 @@ async function lyricsFor(id, provider, query = {}) {
   // normal track switch from waiting on YouTube discovery before lyrics or the
   // next audio item can become ready. YouTube remains the final timed fallback
   // when Spotify and LRCLIB have no usable text for the exact track.
-  if (provider === 'spotify' && baseResult.plainLyric && !baseResult.lyric) {
+  if (provider === 'spotify' && baseResult.plainLyric && !baseResult.lyric && !spotifyPlainFallback) {
     return {
       ...baseResult,
       metadataProvider: 'spotify',
@@ -6257,7 +6269,7 @@ async function lyricsFor(id, provider, query = {}) {
   }
   if (provider === 'spotify' && !baseResult.lyric && !baseResult.plainLyric) {
     spotifyYoutubeFallback = await spotifyYoutubeLyricsFallback(metadata, query);
-    if (spotifyYoutubeFallback && (spotifyYoutubeFallback.yrc || spotifyYoutubeFallback.lyric || spotifyYoutubeFallback.plainLyric)) {
+    if (hasVerifiedCues(spotifyYoutubeFallback, duration)) {
       return {
         ...spotifyYoutubeFallback,
         metadataProvider: 'spotify',
@@ -6296,7 +6308,8 @@ async function lyricsFor(id, provider, query = {}) {
       getYtDlpEngine: prepareYouTubeEngine,
       findNodeRuntime,
     }) : null;
-    if (alignment && alignment.status === 'ready' && alignment.result) {
+    if (alignment?.status === 'ready' && hasVerifiedCues(alignment.result, duration) &&
+        (youtubeSourceType === 'music' || alignment.result.exactVideoTiming === true)) {
       return {
         ...alignment.result,
         metadataProvider: youtubeSourceType === 'music' ? 'youtube-music' : 'youtube-video',
@@ -6329,10 +6342,19 @@ async function lyricsFor(id, provider, query = {}) {
         alignment,
       };
     }
+    if (youtubeSourceType === 'video') {
+      // A failed alignment cannot turn an album LRC into an MV timeline.
+      return { ...baseResult, lyric: '', yrc: '', tlyric: '', plainLyric: exactTranscript,
+        timingSafe: false, exactVideoTiming: false, source: 'youtube-video-text-only',
+        alignment: { status: 'failed' } };
+    }
     // YouTube Music keeps its original timed/plain result visible while the
     // background alignment task runs, matching the behaviour before universal
     // YouTube video search was introduced.
     baseResult.alignment = alignment || { status: 'failed', stage: 'unknown', message: 'Alignment service is unavailable' };
+  }
+  if (youtubeSourceType === 'video') {
+    return { ...baseResult, lyric: '', yrc: '', tlyric: '', timingSafe: false, exactVideoTiming: false };
   }
   return baseResult;
 }

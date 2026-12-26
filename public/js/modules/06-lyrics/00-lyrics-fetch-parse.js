@@ -21,27 +21,34 @@ function lyricEndpointForSong(songOrId) {
     var exactSpotifyId = song.currentTrackId || song.actualSpotifyId || song.spotifyId || song.providerSongId || song.id || '';
     return '/api/spotify/lyric?id=' + encodeURIComponent(exactSpotifyId) +
       '&track=' + encodeURIComponent(song.name || song.title || '') + '&artist=' + encodeURIComponent(song.artist || '') +
-      '&album=' + encodeURIComponent(song.album || '') + '&duration=' + encodeURIComponent(playbackDurationFromSong(song) || '') +
+      '&album=' + encodeURIComponent(song.album || '') + '&duration=' + encodeURIComponent(lyricSongDurationSeconds(song) || '') +
       '&currentTrackId=' + encodeURIComponent(song.currentTrackId || song.actualSpotifyId || song.spotifyId || '') + '&language=' + encodeURIComponent(window.appLanguage || 'vi');
   }
-  var mid = song.mid || song.songmid || song.id || '';
-  var youtubeId = song.youtubeId || song.videoId || song.id || '';
+  var youtubeId = song.youtubeId || song.videoId || song.id || song.mid || song.songmid || '';
+  var mid = song.youtubeId || song.videoId || song.mid || song.songmid || song.id || '';
   var sourceType = provider === 'youtube-video' ? 'video' : (song.youtubeSourceType || song.sourceType || 'music');
   var endpoint = provider === 'youtube-video' ? '/api/youtube-video/lyric' : '/api/youtube-music/lyric';
   return endpoint + '?mid=' + encodeURIComponent(mid) + '&id=' + encodeURIComponent(youtubeId) +
     '&track=' + encodeURIComponent(song.name || song.title || '') + '&artist=' + encodeURIComponent(song.artist || '') +
-    '&album=' + encodeURIComponent(song.album || '') + '&duration=' + encodeURIComponent(playbackDurationFromSong(song) || '') +
+    '&album=' + encodeURIComponent(song.album || '') + '&duration=' + encodeURIComponent(lyricSongDurationSeconds(song) || '') +
     '&sourceType=' + encodeURIComponent(sourceType) + '&language=' + encodeURIComponent(window.appLanguage || 'vi');
 }
 
-function persistentLyricCacheKey(song) {
+function lyricRecordingKey(song) {
   song = song || {};
   var provider = typeof songProviderKey === 'function' ? songProviderKey(song) : (song.source || song.provider || 'youtube');
   var id = provider === 'spotify'
-    ? (song.currentTrackId || song.actualSpotifyId || song.spotifyId || song.providerSongId || song.id || '')
-    : (song.id || song.mid || song.songmid || song.hash || '');
+    ? (song.currentTrackId || song.actualSpotifyId || song.spotifyId || song.providerSongId || song.id)
+    : provider === 'local' ? (song.localKey || song.id || song.providerSongId)
+      : (song.youtubeId || song.videoId || song.mid || song.songmid || song.id || song.hash);
+  var variant = provider === 'youtube-video' ? 'video' : (song.youtubeSourceType || song.sourceType || '');
+  return JSON.stringify([provider, variant, String(id || ''), window.appLanguage || 'vi']);
+}
+function persistentLyricCacheKey(song) {
+  song = song || {};
   var artist = song.artist || song.singer || song.artists || '';
-  return ['lyrics-v1', provider, id, song.name || song.title || '', artist].join('|');
+  return JSON.stringify(['lyrics-v2', lyricRecordingKey(song), song.name || song.title || '', artist,
+    song.album || '', Math.round(lyricSongDurationSeconds(song))]);
 }
 
 function readPersistentLyricCache(song) {
@@ -107,10 +114,12 @@ async function runQueueLyricPrefetch(fromIndex, token) {
   lyricQueuePrefetchBusy = true;
   try {
     var cached = await readPersistentLyricCache(candidate.song);
-    if (token !== lyricQueuePrefetchToken) return false;
+    if (token !== lyricQueuePrefetchToken || candidate.key !== persistentLyricCacheKey(candidate.song)) return false;
     if (cached) return true;
+    if (candidate.song === currentLyricSong()) return false;
     var response = await apiJson(lyricEndpointForSong(candidate.song));
-    if (token !== lyricQueuePrefetchToken) return false;
+    if (token !== lyricQueuePrefetchToken || candidate.key !== persistentLyricCacheKey(candidate.song)) return false;
+    if (candidate.song === currentLyricSong()) return false;
     var merged = mergeInlineLyricResponseForSong(candidate.song, response || {});
     var state = parseLyricResponseToOriginalState(candidate.song, merged);
     if (!state || !state.usableLyric) return false;
@@ -123,15 +132,10 @@ async function runQueueLyricPrefetch(fromIndex, token) {
   }
 }
 
+var lyricRequestSerial = 0;
 var acceptedLyricFetchState = { token: -1, score: 0, identity: '' };
 function lyricFetchIdentity(song, token) {
-  song = song || {};
-  return [
-    Number(token) || 0,
-    song.currentTrackId || song.actualSpotifyId || song.spotifyId || song.providerSongId || song.id || song.mid || '',
-    song.name || song.title || '',
-    song.artist || song.singer || ''
-  ].join('|');
+  return String(Number(token) || 0) + ':' + lyricRecordingKey(song);
 }
 function lyricFetchStateScore(state) {
   if (!state || !Array.isArray(state.lines)) return 0;
@@ -140,17 +144,18 @@ function lyricFetchStateScore(state) {
   });
   if (!realLines.length) return state.lines.some(function (line) { return line && line.fallback; }) ? 20 : 0;
   var timing = String(state.timingSource || '');
-  var score = timing === 'yrc-word' ? 900
+  if (timing === 'plain-estimated' || timing === 'adaptive-estimated') return 0;
+  var score = timing === 'yrc-word' || timing === 'spotify-word' ? 900
     : timing === 'yrc-line' ? 780
       : timing === 'lrc-line' ? 680
-        : timing === 'plain-estimated' ? 420
-          : 300;
+        : 300;
   score += Math.min(120, realLines.length * 3);
   if (state.hasNativeKaraoke) score += 80;
   if (Array.isArray(state.translationLines) && state.translationLines.length) score += 20;
-  if (state.durationCompatible === false) score -= 420;
+  if (state.durationCompatible === false && !(state.syncProfile && state.syncProfile.exact)) score -= 420;
   score += Math.min(120, Math.max(0, Number(state.matchScore) || 0));
-  if (state.syncProfile && state.syncProfile.exact) score += 120;
+  // Native line timestamps outrank imported word timing from a different source.
+  if (state.syncProfile && state.syncProfile.exact) score += 640;
   return Math.max(0, score);
 }
 function currentAppliedLyricFetchScore() {
@@ -182,10 +187,14 @@ function applyFetchedLyricResponse(song, token, response, options) {
   // request. Their responses may finish in the opposite order. Never let a
   // late empty/plain/fallback response replace synchronized lyrics that are
   // already on stage for the same track token.
+  if (currentlyUsable && incomingScore === appliedScore && options.serial < acceptedLyricFetchState.serial) {
+    state.ignoredStaleResponse = true;
+    return state;
+  }
   if (currentlyUsable && incomingScore < appliedScore) {
     state.ignoredLowerQuality = true;
     state.usableLyric = true;
-    if (incomingScore > 0 && options.persist !== false) writePersistentLyricCache(song, mergedResponse);
+    // The ignored response must not downgrade the next playback via disk cache.
     return state;
   }
   if (!state.usableLyric && currentlyUsable) {
@@ -200,23 +209,20 @@ function applyFetchedLyricResponse(song, token, response, options) {
   }
   setOriginalLyricsState(state.lines, state.hasNativeKaraoke, state.timingSource, state.translationLines, state.translationSource);
   acceptedLyricFetchState.score = Math.max(appliedScore, incomingScore);
+  acceptedLyricFetchState.serial = options.serial || 0;
   applyPreferredLyricsForCurrent(true);
   if (state.usableLyric && options.persist !== false) writePersistentLyricCache(song, mergedResponse);
   return state;
 }
 
-function refreshPersistentLyricCache(song) {
-  apiJson(lyricEndpointForSong(song)).then(function (response) {
-    var mergedResponse = mergeInlineLyricResponseForSong(song, response || {});
-    var state = parseLyricResponseToOriginalState(song, mergedResponse);
-    if (state && state.usableLyric) writePersistentLyricCache(song, mergedResponse);
-  }).catch(function () {});
-}
 function mergeInlineLyricResponseForSong(song, response) {
   response = Object.assign({}, response || {});
   if (!response.tlyric) response.tlyric = lyricTranslationTextFromAliases(response);
   if (!song || typeof song !== 'object') return response;
-  if (!response.lyric && song.lyric) response.lyric = song.lyric;
+  // Do not splice an old album YRC into an exact, newly returned LRC.
+  var local = song.provider === 'local' || song.source === 'local' || song.type === 'local' || song.localKey || song.localUrl;
+  if (response.lyric || response.yrc || (!local && (response.source || response.alignment || response.plainLyric))) return response;
+  if (song.lyric) response.lyric = song.lyric;
   if (!response.tlyric) response.tlyric = lyricTranslationTextFromAliases(song);
   if (!response.yrc && (song.yrc || song.qrc)) response.yrc = song.yrc || song.qrc;
   if (!response.ytlrc && song.ytlrc) response.ytlrc = song.ytlrc;
@@ -256,24 +262,11 @@ function withLyricFallbackForSong(song, lines) {
   var text = lyricFallbackTextForSong(song);
   return text ? [{ t: 0, text: text, duration: 9999, charCount: Math.max(1, text.length), fallback: true }] : [];
 }
-function lyricDurationSecondsForPlainText(song, response) {
-  var duration = Number(response && response.metadata && response.metadata.duration || 0);
-  if (!(duration > 0)) duration = Number(playbackDurationFromSong(song || {}) || 0);
-  if (duration > 10000) duration /= 1000;
-  return Math.max(0, duration || 0);
-}
-function parsePlainLyricText(text, durationSeconds) {
-  var rows = String(text || '').split(/\r?\n/).map(function (line) {
-    return String(line || '').replace(/^\[[^\]]+\]\s*/, '').trim();
-  }).filter(function (line) { return line && !isNoLyricText(line); });
-  if (!rows.length) return [];
-  var duration = Math.max(rows.length * 2.4, Number(durationSeconds) || 0);
-  var intro = Math.min(8, Math.max(0, duration * 0.035));
-  var usable = Math.max(rows.length * 1.8, duration - intro - Math.min(5, duration * 0.025));
-  var step = usable / Math.max(1, rows.length);
-  return finalizeLyricLineDurations(rows.map(function (line, index) {
-    return { t: intro + index * step, text: line, duration: Math.max(1.2, step), source: 'plain-estimated', estimated: true };
-  }));
+function parsePlainLyricText(text) {
+  // Text-only responses are kept as text, never divided into made-up timestamps.
+  return String(text || '').split(/\r?\n/).map(function (line) {
+    return line.trim();
+  }).filter(function (line) { return !isNoLyricText(line); }).join('\n');
 }
 function lyricAlignmentIsPending(response) {
   response = response || {};
@@ -283,6 +276,7 @@ function lyricResponseDurationSeconds(response) {
   response = response || {};
   var values = [
     response.match && response.match.duration,
+    response.sourceDuration,
     response.lyricDuration,
     response.metadata && response.metadata.lyricDuration,
     response.metadata && response.metadata.duration,
@@ -296,14 +290,25 @@ function lyricResponseDurationSeconds(response) {
   }
   return 0;
 }
+function lyricSongDurationSeconds(song) {
+  song = song || {};
+  var seconds = Number(song.durationSec);
+  if (isFinite(seconds) && seconds > 0) return seconds;
+  var ms = Number(song.durationMs || song.duration_ms || song.dt);
+  if (isFinite(ms) && ms > 0) return ms / 1000;
+  var duration = typeof playbackDurationFromSong === 'function'
+    ? Number(playbackDurationFromSong(song)) : Number(song.duration);
+  return isFinite(duration) && duration > 0 ? duration : 0;
+}
 function lyricTargetDurationSeconds(song) {
-  var duration = 0;
-  try {
-    duration = typeof getPlaybackDurationSeconds === 'function' ? Number(getPlaybackDurationSeconds()) : 0;
-  } catch (_) { duration = 0; }
-  if (!(duration > 0)) duration = Number(playbackDurationFromSong(song || {}) || 0);
-  if (duration > 10000) duration /= 1000;
-  return Math.max(0, duration || 0);
+  // A queue-prefetch request cannot use the clock of the outgoing track.
+  if (song && typeof currentLyricSong === 'function' && song === currentLyricSong()) {
+    try {
+      var duration = typeof getPlaybackDurationSeconds === 'function' ? Number(getPlaybackDurationSeconds()) : 0;
+      if (isFinite(duration) && duration > 0) return duration;
+    } catch (_) {}
+  }
+  return lyricSongDurationSeconds(song);
 }
 function lyricResponseMatchScore(response) {
   response = response || {};
@@ -322,12 +327,10 @@ function lyricResponseMatchScore(response) {
   return Math.max(0, Math.min(100, best));
 }
 function lyricResponseHasExactTiming(response, timingSource) {
-  response = response || {};
+  if (!response || timingSource === 'fallback' || response.exactVideoTiming === false) return false;
   if (response.exactVideoTiming === true) return true;
   if (response.alignment && response.alignment.status === 'ready') return true;
-  if (String(response.source || '').indexOf('spotify-native') >= 0) return true;
-  if (String(response.source || '').indexOf('exact-') >= 0) return true;
-  return timingSource === 'yrc-word' && !(response.crossProviderLyrics && response.crossProviderLyrics.textOnly);
+  return response.source === 'spotify-native';
 }
 function buildLyricAutomaticSyncProfile(song, response, lines, timingSource) {
   var helper = window.ShinaYuuLyricsSync;
@@ -341,9 +344,10 @@ function buildLyricAutomaticSyncProfile(song, response, lines, timingSource) {
   // Exact selected-video captions and completed forced alignment already use
   // the audible MV clock. Stretching that authored timeline by metadata duration
   // introduces progressive drift, so exact timing always runs at rate 1.
+  var calibrated = !!(response && response.timingCalibration && response.timingCalibration.applied);
   var rate = exact
     ? 1
-    : (helper && typeof helper.automaticTimelineRate === 'function'
+    : (!calibrated && helper && typeof helper.automaticTimelineRate === 'function'
       ? helper.automaticTimelineRate(sourceDuration, targetDuration, score)
       : 1);
   var anchorValue = helper && typeof helper.lyricTimelineAnchor === 'function'
@@ -363,47 +367,94 @@ function buildLyricAutomaticSyncProfile(song, response, lines, timingSource) {
     durationTolerance: Number(compatibility.tolerance) || 0
   };
 }
-function lyricResponseUsesForeignTiming(response) {
-  response = response || {};
-  if (response.exactVideoTiming === true) return false;
-  if (response.alignment && response.alignment.status === 'ready') return false;
-  if (response.crossProviderLyrics && !response.crossProviderLyrics.textOnly) return true;
-  var source = String(response.source || '').toLowerCase();
-  return /qq|netease|kugou|qishui|lrclib|reference|cross-provider/.test(source);
+function lyricTimingAllowed(song, response, profile) {
+  song = song || {};
+  var metadata = response.metadata || {};
+  var provider = typeof songProviderKey === 'function' ? songProviderKey(song) : (song.source || song.provider || 'youtube');
+  var selectedId = provider !== 'spotify' && provider !== 'local'
+    && (song.youtubeId || song.videoId || song.mid || song.songmid || song.id);
+  var returnedId = response.videoId || metadata.videoId;
+  if (selectedId && returnedId && String(selectedId) !== String(returnedId)) return false;
+  var sdkId = song.currentTrackId || song.actualSpotifyId;
+  if (sdkId && metadata.currentTrackId && sdkId !== metadata.currentTrackId) return false;
+  var video = provider === 'youtube-video'
+    || song.sourceType === 'video' || song.youtubeSourceType === 'video'
+    || response.metadataProvider === 'youtube-video' || metadata.youtubeSourceType === 'video';
+  if (video) {
+    // Album timecodes do not describe introductions, edits or cutscenes.
+    return response.exactVideoTiming === true || (response.exactVideoTiming !== false
+      && response.alignment && response.alignment.status === 'ready');
+  }
+  if (profile.exact) return true;
+  if (response.timingSafe === false || (response.match && response.match.timingSafe === false)) return false;
+  if (response.crossProviderLyrics && response.crossProviderLyrics.textOnly
+      && !(response.match && response.match.synced)) return false;
+  return profile.compatible;
+}
+function applySpotifyNativeTiming(lines, payload) {
+  if (!payload || !payload.timed || !Array.isArray(payload.lines)) return false;
+  var byStart = new Map();
+  payload.lines.forEach(function (row) {
+    if (row && row.words) byStart.set(Number(row.startTimeMs), row);
+  });
+  var hasWords = false;
+  lines.forEach(function (line) {
+    var start = Math.round(line.t * 1000);
+    var row = byStart.get(start);
+    if (!row || row.words !== line.text) return;
+    if (row.endTimeMs > start) line.duration = (row.endTimeMs - start) / 1000;
+    // Only add syllables if they reproduce the whole row and use its clock.
+    var syllables = row.syllables;
+    if (!Array.isArray(syllables) || !syllables.length) return;
+    var offset = 0, previous = start, words = [];
+    for (var i = 0; i < syllables.length; i++) {
+      var part = syllables[i] || {};
+      var text = String(part.text || '');
+      var t = Number(part.startTimeMs), end = Number(part.endTimeMs);
+      if (!text || line.text.slice(offset, offset + text.length) !== text
+        || !(t >= previous && end > t && isFinite(end)) || (row.endTimeMs > start && end > row.endTimeMs)) return;
+      words.push({ text: text, t: t / 1000, d: (end - t) / 1000, c0: offset, c1: offset + text.length });
+      offset += text.length;
+      previous = t;
+    }
+    if (offset !== line.text.length) return;
+    line.words = words;
+    hasWords = true;
+  });
+  return hasWords;
 }
 function parseLyricResponseToOriginalState(song, response) {
   response = response || {};
   var nativeLines = parseYrcText(response.yrc || '');
   var lrcLines = parseLyricText(response.lyric || '');
   var alignmentPending = lyricAlignmentIsPending(response);
-  var plainLines = (!nativeLines.length && !lrcLines.length && !alignmentPending)
-    ? parsePlainLyricText(response.plainLyric || '', lyricDurationSecondsForPlainText(song, response))
-    : [];
-  var translationPayload = buildLyricTranslationPayload(response);
-  var translationLines = translationPayload.lines;
+  var plainText = !nativeLines.length && !lrcLines.length && !alignmentPending
+    ? parsePlainLyricText(response.plainLyric) : '';
   var hasNativeKaraoke = nativeLines.some(function (line) { return line.words && line.words.length; });
-  var timingSource = hasNativeKaraoke ? 'yrc-word' : (nativeLines.length ? 'yrc-line' : (lrcLines.length ? 'lrc-line' : (plainLines.length ? 'plain-estimated' : 'fallback')));
-  var primaryLines = nativeLines.length ? nativeLines : (lrcLines.length ? lrcLines : plainLines);
-  var provisionalProfile = buildLyricAutomaticSyncProfile(song, response, primaryLines, timingSource);
-
-  // Never apply timestamps from a clearly different live/remix/edit merely
-  // because the text matches. Keep the lyric text, but estimate a timeline
-  // against the audible track while the exact-video/provider aligner retries.
-  if (primaryLines.length && lyricResponseUsesForeignTiming(response) && provisionalProfile.compatible === false && !provisionalProfile.exact) {
-    var textOnly = primaryLines.map(function (line) { return String(line && line.text || '').trim(); }).filter(Boolean).join('\n');
-    primaryLines = parsePlainLyricText(textOnly, provisionalProfile.targetDuration || lyricDurationSecondsForPlainText(song, response));
-    hasNativeKaraoke = false;
-    timingSource = primaryLines.length ? 'adaptive-estimated' : timingSource;
+  var timingSource = hasNativeKaraoke ? 'yrc-word' : (nativeLines.length ? 'yrc-line' : (lrcLines.length ? 'lrc-line' : 'fallback'));
+  if (!nativeLines.length && response.source === 'spotify-native' && applySpotifyNativeTiming(lrcLines, response.spotifyLyrics)) {
+    hasNativeKaraoke = true;
+    timingSource = 'spotify-word';
   }
-
-  var lines = withLyricFallbackForSong(song, attachLyricTranslations(primaryLines, translationLines));
-  if (lines.length && lines[0].fallback) timingSource = 'fallback';
-  var syncProfile = buildLyricAutomaticSyncProfile(song, response, lines, timingSource);
+  var primaryLines = nativeLines.length ? nativeLines : lrcLines;
+  var syncProfile = buildLyricAutomaticSyncProfile(song, response, primaryLines, timingSource);
+  var timed = hasUsableLyricLines(primaryLines) && lyricTimingAllowed(song, response, syncProfile);
+  var translationPayload = timed ? buildLyricTranslationPayload(response) : { lines: [], source: 'none' };
+  if (!timed) {
+    primaryLines = [];
+    timingSource = 'fallback';
+    hasNativeKaraoke = false;
+    syncProfile.exact = false;
+    syncProfile.rate = 1;
+    syncProfile.anchor = 0;
+  }
+  var lines = withLyricFallbackForSong(song, attachLyricTranslations(primaryLines, translationPayload.lines));
   return {
     lines: cloneLyricLines(lines),
+    plainText: plainText,
     hasNativeKaraoke: hasNativeKaraoke,
     timingSource: timingSource,
-    translationLines: cloneLyricLines(translationLines),
+    translationLines: cloneLyricLines(translationPayload.lines),
     translationSource: translationPayload.source,
     usableLyric: hasUsableLyricLines(lines),
     durationCompatible: syncProfile.compatible,
@@ -480,15 +531,25 @@ function scheduleTrackSwitchFallbackLyrics(song, token, delay) {
 async function fetchLyric(songOrId, token, attempt, fetchOptions) {
   attempt = Math.max(0, Number(attempt) || 0);
   fetchOptions = fetchOptions || {};
-  var song;
+  var song = (songOrId && typeof songOrId === 'object') ? songOrId : null;
+  // Spotify updates the same queue object in place after an SDK relink.
+  // Keep a value snapshot across the IPC read, the network and any late result.
+  var identity = lyricFetchIdentity(song, token);
+  var serial = ++lyricRequestSerial;
+  function isCurrentRequest() {
+    if (token !== trackSwitchToken || identity !== lyricFetchIdentity(song, token)) return false;
+    var active = typeof currentLyricSong === 'function' && currentLyricSong();
+    return !song || !active || active === song || identity === lyricFetchIdentity(active, token);
+  }
   try {
-    song = (songOrId && typeof songOrId === 'object') ? songOrId : null;
     var endpoint = lyricEndpointForSong(song || songOrId);
     endpoint += (endpoint.indexOf('?') >= 0 ? '&' : '?') + 'alignmentPoll=' + encodeURIComponent(fetchOptions.alignmentRetry ? '1' : '0') + '&t=' + Date.now();
     // Start cache IPC and the provider request together. Previously the network
     // did not begin until the persistent cache read completed, making every
     // uncached song visibly wait before QQ/NetEase were even contacted.
     var networkPromise = apiJson(endpoint);
+    // A fast failure can occur while waiting for the 72ms cache race.
+    networkPromise.catch(function () {});
     var cachePromise = song && !fetchOptions.forceNetwork ? readPersistentLyricCache(song) : Promise.resolve(null);
     // Disk/IPC cache is an optimization, never a gate before QQ/NetEase or the
     // Spotify live session. A slow cache read continues in the background and
@@ -497,35 +558,38 @@ async function fetchLyric(songOrId, token, attempt, fetchOptions) {
       cachePromise,
       new Promise(function (resolve) { setTimeout(function () { resolve(null); }, 72); })
     ]);
+    if (!isCurrentRequest()) return null;
     if (cachedResponse) {
-      var cachedState = applyFetchedLyricResponse(song, token, cachedResponse, { persist: false });
+      var cachedState = applyFetchedLyricResponse(song, token, cachedResponse, { persist: false, serial: serial });
       if (cachedState && cachedState.usableLyric) {
         networkPromise.then(function (freshResponse) {
-          applyFetchedLyricResponse(song, token, freshResponse, { persist: !lyricAlignmentIsPending(freshResponse) });
+          if (!isCurrentRequest()) return;
+          applyFetchedLyricResponse(song, token, freshResponse, { persist: !lyricAlignmentIsPending(freshResponse), serial: serial });
+          if (shouldRetryPendingLyricAlignment(song, token, freshResponse, attempt)) schedulePendingLyricAlignmentRetry(song, token, attempt);
         }).catch(function () {});
         return cachedState;
       }
     } else if (song && !fetchOptions.forceNetwork) {
       cachePromise.then(function (lateCachedResponse) {
-        if (!lateCachedResponse || token !== trackSwitchToken) return;
+        if (!lateCachedResponse || !isCurrentRequest()) return;
         if (hasUsableLyricLines(originalLyricsState && originalLyricsState.lines)) return;
-        applyFetchedLyricResponse(song, token, lateCachedResponse, { persist: false });
+        applyFetchedLyricResponse(song, token, lateCachedResponse, { persist: false, serial: serial });
       }).catch(function () {});
     }
     var r = await networkPromise;
-    var state = applyFetchedLyricResponse(song, token, r, { persist: !lyricAlignmentIsPending(r) });
+    if (!isCurrentRequest()) return null;
+    var state = applyFetchedLyricResponse(song, token, r, { persist: !lyricAlignmentIsPending(r), serial: serial });
     if (!state) return null;
     if (shouldRetryPendingLyricAlignment(song, token, r, attempt)) schedulePendingLyricAlignmentRetry(song, token, attempt);
     else if (!state.usableLyric && shouldRetryStartupLyricFetch(song, token, attempt)) scheduleStartupLyricFetchRetry(song, token, attempt);
     return state;
   } catch (e) {
-    if (token !== trackSwitchToken) return;
+    if (!isCurrentRequest()) return;
     // A secondary exact-ID retry may fail after QQ/NetEase already supplied
     // usable lyrics. Do not erase the good state or put the title back on top.
     if (!hasUsableLyricLines(originalLyricsState && originalLyricsState.lines)) {
       // Keep the stage in a neutral pending state while startup/alignment
-      // retries continue. The configurable 5–15s fallback timer will show the
-      // title only when every lyric source really remains unavailable.
+      // retries continue. The title follows the stage display preference.
       if (!pendingTrackFallbackLyricTimer) {
         scheduleTrackSwitchFallbackLyrics(song || currentLyricSong(), token, 0);
       }

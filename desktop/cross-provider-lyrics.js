@@ -15,13 +15,6 @@ const QQ_HEADERS = {
   Accept: 'application/json, text/plain, */*',
 };
 
-const VERSION_MARKERS = [
-  'live', 'remix', 'cover', 'karaoke', 'instrumental', 'nightcore',
-  'sped up', 'speed up', 'slowed', 'slowed down', 'super slowed',
-  'reverb', 'acoustic', 'demo', 'edit', 'radio edit', 'version',
-  'performance', 'concert', 'extended', 'remaster', 'remastered',
-];
-
 function clamp(value, min, max) {
   return Math.max(min, Math.min(max, Number(value) || 0));
 }
@@ -36,8 +29,7 @@ function normalizeText(value) {
   return String(value || '')
     .normalize('NFKC')
     .toLowerCase()
-    .replace(/\b(feat(?:uring)?|ft)\.?\s+[^()\[\]–—-]+/giu, ' ')
-    .replace(/[^\p{L}\p{N}]+/gu, ' ')
+    .replace(/[^\p{L}\p{N}\p{M}]+/gu, ' ')
     .trim()
     .replace(/\s+/g, ' ');
 }
@@ -55,29 +47,43 @@ function overlapScore(left, right) {
   return (2 * hits) / (a.size + b.size);
 }
 
-function compactTitle(value) {
-  return normalizeText(value)
-    .replace(/\b(official|music|video|audio|lyrics?|lyric|mv|visualizer|hd|4k|topic)\b/gu, ' ')
-    .replace(/\s+/g, ' ')
-    .trim();
+function artistCredits(value) {
+  return String(value || '').normalize('NFKC')
+    .replace(/\s+[-–—]\s*topic\s*$/iu, '')
+    .split(/\s*(?:[,、;；&]|\s+[/x×]\s+|\b(?:feat(?:uring)?|ft)\.?\s+)\s*/iu)
+    .map(normalizeText).filter(Boolean);
 }
 
-function versionMarkerSet(value) {
-  const normalized = normalizeText(value);
-  return new Set(VERSION_MARKERS.filter((marker) => normalized.includes(marker)));
+// Strip YouTube packaging only at the edge. Never discard arbitrary bracketed
+// content: a version name, mix, live venue or language can identify a recording.
+function recordingTitle(value, credits) {
+  let title = String(value || '').normalize('NFKC').trim();
+  for (const separator of title.matchAll(/[-–—|]/gu)) {
+    if (credits.includes(normalizeText(title.slice(0, separator.index)))) {
+      title = title.slice(separator.index + 1).trim();
+      break;
+    }
+  }
+  const raw = normalizeText(title)
+    .replace(/\s+(?:(?:official\s+)?(?:music video|lyrics? video|audio|mv|visuali[sz]er|lyrics?)|official video)(?:\s+(?:hd|4k))?$/u, '');
+  // A performer credit may appear in the other provider's artist column.
+  const feature = raw.match(/\s+(?:feat(?:uring)?|ft) (.+)$/u);
+  return feature && credits.includes(feature[1]) ? raw.slice(0, feature.index) : raw;
 }
 
-function versionPenalty(candidateTitle, targetTitle) {
-  const candidate = versionMarkerSet(candidateTitle);
-  const target = versionMarkerSet(targetTitle);
-  let penalty = 0;
-  for (const marker of candidate) {
-    if (!target.has(marker)) penalty += marker === 'edit' || marker === 'version' ? 8 : 20;
-  }
-  for (const marker of target) {
-    if (!candidate.has(marker)) penalty += marker === 'edit' || marker === 'version' ? 5 : 12;
-  }
-  return penalty;
+function recordingIdentityMatches(candidate, target) {
+  if (!candidate || !target) return false;
+  const candidateIsrc = normalizeText(candidate.isrc).replace(/\s/g, '');
+  const targetIsrc = normalizeText(target.isrc).replace(/\s/g, '');
+  if (candidateIsrc && targetIsrc && candidateIsrc !== targetIsrc) return false;
+  const left = artistCredits(candidate.artist);
+  const right = artistCredits(target.artist);
+  if (!left.length || !right.length || left[0] !== right[0]) return false;
+  if (left.length > 1 && right.length > 1 && !left.slice(1).some(name => right.includes(name))) return false;
+  const credits = [...left, ...right];
+  const title = recordingTitle(candidate.name || candidate.track || candidate.title, credits);
+  const wanted = recordingTitle(target.track || target.name || target.title, credits);
+  return !!title && title === wanted;
 }
 
 function durationCompatibility(sourceDuration, targetDuration) {
@@ -86,10 +92,10 @@ function durationCompatibility(sourceDuration, targetDuration) {
   if (!source || !target) return { known: false, compatible: true, delta: 0, ratio: 1 };
   const delta = Math.abs(source - target);
   const ratio = source / target;
-  const tolerance = Math.max(4, Math.min(8, target * 0.025));
+  const tolerance = Math.min(2, target * 0.025);
   return {
     known: true,
-    compatible: delta <= tolerance && ratio >= 0.965 && ratio <= 1.035,
+    compatible: delta <= tolerance,
     delta,
     ratio,
   };
@@ -175,42 +181,19 @@ function calibrateTimedPayload(best, useTiming, targetDuration) {
 }
 
 function scoreCandidate(candidate, target) {
-  if (!candidate || !candidate.name) return { score: -Infinity, confidence: 0, duration: durationCompatibility(0, 0) };
-  const titleA = compactTitle(candidate.name);
-  const titleB = compactTitle(target.track);
-  const artistA = normalizeText(candidate.artist);
-  const artistB = normalizeText(target.artist);
-  const albumA = normalizeText(candidate.album);
-  const albumB = normalizeText(target.album);
-  const duration = durationCompatibility(candidate.duration, target.duration);
-  let score = 0;
-
-  if (titleA && titleB && titleA === titleB) score += 52;
-  else if (titleA && titleB && (titleA.includes(titleB) || titleB.includes(titleA))) score += 38;
-  else score += overlapScore(candidate.name, target.track) * 42;
-
-  if (artistA && artistB && artistA === artistB) score += 28;
-  else score += overlapScore(candidate.artist, target.artist) * 28;
-
-  if (albumA && albumB) score += overlapScore(candidate.album, target.album) * 7;
-
-  const candidateIsrc = normalizeText(candidate.isrc).replace(/\s/g, '');
-  const targetIsrc = normalizeText(target.isrc).replace(/\s/g, '');
-  if (candidateIsrc && targetIsrc) score += candidateIsrc === targetIsrc ? 30 : -24;
-
-  if (duration.known) {
-    if (duration.delta <= 1.5) score += 20;
-    else if (duration.delta <= 3.5) score += 15;
-    else if (duration.delta <= 6) score += 8;
-    else if (duration.delta <= 10) score -= 8;
-    else score -= 30;
+  const duration = durationCompatibility(candidate && candidate.duration, target && target.duration);
+  if (!duration.compatible || !recordingIdentityMatches(candidate, target)) {
+    return { score: -Infinity, confidence: 0, duration };
   }
-
-  score -= versionPenalty(candidate.name, target.track);
-  if (candidate.hasWordTiming) score += 6;
-  else if (candidate.hasSyncedLyrics) score += 3;
-  const confidence = clamp(Math.round(score), 0, 100);
-  return { score, confidence, duration };
+  // Rank only candidates that passed every identity check. A timed transcript
+  // or exact album title cannot make up for an unrelated performer or edition.
+  let score = 80;
+  if (candidate.isrc && target.isrc) score += 30;
+  if (duration.known) score += 20 - duration.delta * 3;
+  if (candidate.album && target.album) score += overlapScore(candidate.album, target.album) * 3;
+  if (candidate.hasWordTiming) score += 2;
+  else if (candidate.hasSyncedLyrics) score += 1;
+  return { score, confidence: clamp(Math.round(score), 0, 100), duration };
 }
 
 function parseJsonText(text) {
@@ -245,32 +228,86 @@ function decodeQQLyricText(text) {
 }
 
 function normalizeQrcToYrc(text) {
-  return String(text || '')
-    .replace(/\((\d+),(\d+)\)/g, '($1,$2,0)')
-    .split(/\r?\n/)
-    .map((line) => line.trim())
-    .filter((line) => /^\[\d+,\d+\]/.test(line))
-    .join('\n');
+  // QQ puts timestamps *after* each token. The player reads NetEase-style
+  // prefix cues and would otherwise lose the first word and shift the rest.
+  const lines = [];
+  for (const line of String(text || '').split(/\r?\n/)) {
+    const row = line.trim().match(/^(\[\d+,\d+\])(.+)$/);
+    if (!row) continue;
+    const body = row[2].replace(/\((\d+),(\d+)\)/g, '($1,$2,0)');
+    if (/^\(\d+,\d+,\d+\)/.test(body)) {
+      lines.push(row[1] + body);
+      continue;
+    }
+    let offset = 0;
+    let converted = '';
+    for (const cue of body.matchAll(/\(\d+,\d+,\d+\)/g)) {
+      converted += cue[0] + body.slice(offset, cue.index);
+      offset = cue.index + cue[0].length;
+    }
+    lines.push(row[1] + converted + body.slice(offset));
+  }
+  return lines.join('\n');
 }
 
 function lyricTextWithoutTiming(payload) {
   const raw = String(payload && (payload.plainLyric || payload.lyric || payload.yrc || payload.qrc) || '');
   return raw
     .split(/\r?\n/)
-    .map((line) => line
-      .replace(/^\[(?:\d{1,3}:\d{1,2}(?:\.\d{1,3})?|\d+,\d+)\]/, '')
+    .map((line) => line.trim()
+      .replace(/^(?:\[(?:\d{1,3}:\d{1,2}(?:[.:]\d{1,3})?|\d+,\d+)\])+/g, '')
+      .replace(/<\d{1,3}:\d{1,2}(?:[.:]\d{1,3})?>/g, '')
       .replace(/\(\d+,\d+(?:,\d+)?\)/g, '')
       .trim())
-    .filter((line) => line && !/^\[(ar|al|ti|by|offset|length):/i.test(line))
+    .filter((line) => line && !/^\[(ar|al|ti|by|offset|length|re|ve):/i.test(line) && !/^\{.*\}$/.test(line))
     .join('\n');
 }
 
-function hasWordTiming(payload) {
-  return /^\[\d+,\d+\].*\(\d+,\d+(?:,\d+)?\)/m.test(String(payload && (payload.yrc || payload.qrc) || ''));
-}
-
-function hasSyncedLyrics(payload) {
-  return /^\[\d{1,3}:\d{1,2}(?:\.\d{1,3})?\]/m.test(String(payload && payload.lyric || ''));
+function validLyricTimeline(text, durationSeconds, wordTimed = false, allowLineOnly = false) {
+  const duration = normalizeDurationSeconds(durationSeconds);
+  const limit = duration ? duration * 1000 : Infinity;
+  let last = -1;
+  const starts = new Set();
+  for (const raw of String(text || '').split(/\r?\n/)) {
+    const line = raw.trim();
+    if (!/^\[\d/.test(line)) continue;
+    const row = wordTimed
+      ? line.match(/^\[(\d+),(\d+)\](.*)$/)
+      : line.match(/^\[(\d{1,3}):(\d{1,2})(?:[.:](\d{1,3}))?\](.*)$/);
+    if (!row || (!wordTimed && Number(row[2]) >= 60)) return false;
+    const start = wordTimed ? Number(row[1]) :
+      (Number(row[1]) * 60 + Number(row[2])) * 1000 + Number((row[3] || '').padEnd(3, '0'));
+    const body = wordTimed ? row[3] : row[4];
+    const cueText = lyricTextWithoutTiming({ lyric: body });
+    if (!/[\p{L}\p{N}]/u.test(cueText)) continue;
+    if (!Number.isSafeInteger(start) || start < last || start >= limit) return false;
+    if (!wordTimed) {
+      // A repeated line may have multiple leading time tags. Validate all
+      // of them but compare only the first tag to the next row's start.
+      for (const next of body.matchAll(/\[(\d{1,3}):(\d{1,2})(?:[.:](\d{1,3}))?\]/g)) {
+        const position = (Number(next[1]) * 60 + Number(next[2])) * 1000 + Number((next[3] || '').padEnd(3, '0'));
+        if (Number(next[2]) >= 60 || position < start || position >= limit) return false;
+        starts.add(position);
+      }
+    } else {
+      const end = start + Number(row[2]);
+      if (!Number.isSafeInteger(end) || end <= start || end > limit + 500) return false;
+      let previous = -1;
+      for (const cue of body.matchAll(/\((\d+),(\d+)(?:,\d+)?\)/g)) {
+        const t = Number(cue[1]);
+        // Both absolute and line-relative offsets occur in karaoke data.
+        const absolute = t < start - 500 ? start + t : t;
+        if (absolute < previous || absolute < start - 500 || Number(cue[2]) <= 0 ||
+            absolute >= end || absolute + Number(cue[2]) > Math.min(end, limit) + 500) return false;
+        previous = absolute;
+      }
+      // YouTube captions can mix line-only and word-timed rows.
+      if (previous < 0 && (!allowLineOnly || /\(\d+,/.test(body))) return false;
+    }
+    starts.add(start);
+    last = start;
+  }
+  return starts.size >= 2;
 }
 
 function withTimeout(promise, timeoutMs, code) {
@@ -310,7 +347,7 @@ function mapQQTrack(raw) {
     provider: 'qq',
     id: String(track.id || ''),
     mid,
-    name: String(track.name || track.title || '').trim(),
+    name: String(track.title || track.name || '').trim(),
     artist: artists.join(' / '),
     album: String(album.name || album.title || '').trim(),
     duration: (Number(track.interval) || 0),
@@ -487,7 +524,7 @@ function createDefaultNeteaseAdapter(options = {}) {
       name: String(song.name || '').trim(),
       artist: (Array.isArray(artists) ? artists : []).map((item) => item && item.name).filter(Boolean).join(' / '),
       album: String(album.name || '').trim(),
-      duration: normalizeDurationSeconds(song.dt || song.duration || 0),
+      duration: normalizeDurationSeconds(Number(song.dt || song.duration || 0) / 1000),
       isrc: String(song.isrc || song.resourceState && song.resourceState.isrc || '').trim(),
     };
   }
@@ -669,58 +706,71 @@ function createBroker(options = {}) {
     qishui: options.qishuiAdapter || createDefaultQishuiAdapter({ timeoutMs, cookie: options.qishuiCookie }),
   };
 
-  function cacheKey(target) {
-    return [target.track, target.artist, target.album, normalizeDurationSeconds(target.duration), target.isrc]
-      .map(normalizeText).join('|');
+  function cacheKey(target, context, providers, fast) {
+    // A music track can also be selected as an MV, which has a different clock.
+    return JSON.stringify([target, context.playbackProvider, context.youtubeSourceType, context.language, providers, fast]);
   }
 
   async function bestFromProvider(providerName, adapter, target, context = {}) {
     const fast = !!context.fast;
     const candidates = [];
     const seen = new Set();
-    for (const query of searchQueries(target).slice(0, fast ? 1 : 2)) {
+    // An ISRC-only query can be empty on QQ or NetEase. Try the full title
+    // and artist as well, within the existing per-provider timeout.
+    for (const query of searchQueries(target).slice(0, fast && !target.isrc ? 1 : 2)) {
       let rows = [];
       try { rows = await withTimeout(adapter.search(query, fast ? 6 : 8), Math.min(fast ? 1700 : 3000, timeoutMs), `${providerName.toUpperCase()}_SEARCH_TIMEOUT`); }
       catch (error) {
         logger.warn && logger.warn(`[CrossLyrics:${providerName}] search failed:`, error.message || error);
       }
       for (const candidate of Array.isArray(rows) ? rows : []) {
-        const key = String(candidate.id || candidate.mid || `${candidate.name}|${candidate.artist}`);
+        if (!candidate || !candidate.name) continue;
+        const key = String(candidate.id || candidate.mid || `${candidate.name}|${candidate.artist}|${candidate.duration}`);
         if (!key || seen.has(key)) continue;
         seen.add(key);
         const scored = scoreCandidate(candidate, target);
-        candidates.push({ candidate, ...scored });
+        if (scored.confidence) candidates.push({ candidate, ...scored });
       }
       if (candidates.some((item) => item.confidence >= 92 && item.duration.compatible)) break;
     }
 
     const ranked = candidates.sort((a, b) => b.score - a.score).slice(0, fast ? 3 : 5);
+    let textFallback = null;
     for (const item of ranked) {
-      if (item.confidence < (fast ? 74 : 68)) continue;
       let payload = null;
       try { payload = await withTimeout(adapter.lyrics(item.candidate), Math.min(fast ? 1700 : 2600, timeoutMs), `${providerName.toUpperCase()}_LYRIC_TIMEOUT`); }
       catch (error) {
         logger.warn && logger.warn(`[CrossLyrics:${providerName}] lyric failed:`, error.message || error);
       }
       if (!payload) continue;
-      const wordTiming = hasWordTiming(payload);
-      const synced = hasSyncedLyrics(payload);
       const plainLyric = lyricTextWithoutTiming(payload);
-      if (!plainLyric && !synced && !wordTiming) continue;
-      const timingSafe = item.confidence >= 86 && item.duration.compatible && (wordTiming || synced);
-      return {
+      if (!plainLyric) continue;
+      const sourceDuration = item.candidate.duration;
+      const qrc = normalizeQrcToYrc(payload.qrc);
+      const yrc = validLyricTimeline(payload.yrc, sourceDuration, true) ? payload.yrc
+        : validLyricTimeline(qrc, sourceDuration, true) ? qrc : '';
+      const synced = validLyricTimeline(payload.lyric, sourceDuration);
+      const timingSafe = item.confidence >= 86 && item.duration.known && item.duration.compatible && !!(yrc || synced);
+      const result = {
         ...payload,
+        lyric: synced ? payload.lyric : '',
+        tlyric: validLyricTimeline(payload.tlyric, sourceDuration) ? payload.tlyric : '',
+        ytlrc: validLyricTimeline(payload.ytlrc, sourceDuration, true) ? payload.ytlrc : '',
+        yrc,
+        qrc: qrc && yrc === qrc ? payload.qrc : '',
         provider: providerName,
         plainLyric,
         candidate: item.candidate,
         confidence: item.confidence,
         timingSafe,
-        hasWordTiming: wordTiming,
+        hasWordTiming: !!yrc,
         hasSyncedLyrics: synced,
         durationMatch: item.duration,
       };
+      if (timingSafe) return result;
+      if (!textFallback) textFallback = result;
     }
-    return null;
+    return textFallback;
   }
 
   async function find(input = {}, context = {}) {
@@ -728,7 +778,7 @@ function createBroker(options = {}) {
       track: String(input.track || input.name || '').trim(),
       artist: String(input.artist || '').trim(),
       album: String(input.album || '').trim(),
-      duration: normalizeDurationSeconds(input.duration || input.durationMs || 0),
+      duration: normalizeDurationSeconds(input.duration || Number(input.durationMs || 0) / 1000),
       isrc: String(input.isrc || '').trim(),
     };
     if (!target.track || !target.artist) return null;
@@ -738,7 +788,7 @@ function createBroker(options = {}) {
       ? context.providers.filter((name) => providerOrder.includes(name))
       : providerOrder;
     const fast = !!context.fast || String(context.playbackProvider || '') === 'spotify';
-    const key = `${cacheKey(target)}|${providers.join(',')}|${fast ? 'fast' : 'normal'}`;
+    const key = cacheKey(target, context, providers, fast);
     const cached = cache.get(key);
     if (cached) {
       const ttl = cached.value ? CACHE_TTL_MS : NEGATIVE_CACHE_TTL_MS;
@@ -774,17 +824,19 @@ function createBroker(options = {}) {
       }));
       const settledPromise = Promise.all(jobs);
       const preferredWindowMs = fast ? 850 : 1500;
-      let fastResult = await Promise.race([
+      let waitTimer;
+      const fastResult = await Promise.race([
         preferredResult,
-        new Promise((resolve) => setTimeout(() => resolve(null), preferredWindowMs)),
-      ]);
+        settledPromise.then(() => null),
+        new Promise((resolve) => { waitTimer = setTimeout(() => resolve(null), preferredWindowMs); }),
+      ]).finally(() => clearTimeout(waitTimer));
       let results = fastResult ? [fastResult] : [];
       if (!results.length) {
         const completion = await Promise.race([
           preferredResult.then((value) => ({ type: 'preferred', value })),
           settledPromise.then((values) => ({ type: 'settled', values })),
-          new Promise((resolve) => setTimeout(() => resolve({ type: 'timeout' }), fast ? 1450 : timeoutMs)),
-        ]);
+          new Promise((resolve) => { waitTimer = setTimeout(() => resolve({ type: 'timeout' }), fast ? 1450 : timeoutMs); }),
+        ]).finally(() => clearTimeout(waitTimer));
         if (completion.type === 'preferred' && completion.value) results = [completion.value];
         else if (completion.type === 'settled') results = completion.values.filter(Boolean);
         else results = completed.slice();
@@ -812,19 +864,19 @@ function createBroker(options = {}) {
       const calibrated = calibrateTimedPayload(best, useTiming, target.duration);
       const result = {
         lyric: useTiming ? calibrated.lyric : '',
-        tlyric: calibrated.tlyric,
+        tlyric: useTiming ? calibrated.tlyric : '',
         yrc: useTiming ? calibrated.yrc : '',
-        qrc: calibrated.qrc,
-        ytlrc: calibrated.ytlrc,
-        romalrc: calibrated.romalrc,
-        yromalrc: calibrated.yromalrc,
+        qrc: useTiming ? calibrated.qrc : '',
+        ytlrc: useTiming ? calibrated.ytlrc : '',
+        romalrc: useTiming ? calibrated.romalrc : '',
+        yromalrc: useTiming ? calibrated.yromalrc : '',
         plainLyric: String(best.plainLyric || ''),
         source: `${best.provider}-${useTiming ? (best.hasWordTiming ? 'word-timed' : 'line-timed') : 'text'}`,
         lyricTextProvider: best.provider,
-        translationProvider: best.tlyric || best.ytlrc ? best.provider : '',
+        translationProvider: useTiming && (best.tlyric || best.ytlrc) ? best.provider : '',
         timingProvider: useTiming ? `${best.provider}-${best.hasWordTiming ? 'word' : 'line'}` : '',
         playbackProvider,
-        exactTrackMatch: best.confidence >= 92 && best.durationMatch.compatible,
+        exactTrackMatch: best.confidence >= 92 && best.durationMatch.known && best.durationMatch.compatible,
         confidence: best.confidence,
         timingSafe: useTiming,
         sourceDuration,
@@ -868,6 +920,8 @@ module.exports = {
   createDefaultKugouAdapter,
   createDefaultQishuiAdapter,
   normalizeText,
+  recordingIdentityMatches,
+  validLyricTimeline,
   normalizeQrcToYrc,
   lyricTextWithoutTiming,
   scoreCandidate,

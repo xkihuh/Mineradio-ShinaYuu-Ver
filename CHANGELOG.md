@@ -7,6 +7,7 @@
 - Fixes the YouTube Video source switch and MV toggle. Video follows playback, retries once in compatibility mode and reports failures.
 - Fixes seek cancellation and stale Spotify progress. AutoMix keeps queue order and uses the live end time.
 - Keeps manual lyric edits attached to the original track across transitions. Fixes narrow timing controls and cache buttons.
+- Checks the artist, recording version, duration and cue timing before using lyrics from Spotify, YouTube Music, QQ, NetEase and other catalogs. MVs use the selected video's timeline or fall back to text.
 
 ## 2.2.3 — Studio 3D
 
