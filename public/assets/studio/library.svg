@@ -1,0 +1,35 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="110" height="110" viewBox="0 0 128 128" fill="none">
+ <defs>
+  <radialGradient id="shadow" cy="50%" r="50%"><stop offset="0%" stop-color="#065aa8" stop-opacity=".56"/><stop offset="100%" stop-color="#065aa8" stop-opacity="0"/></radialGradient>
+  <linearGradient id="rear" x2="100%" y2="100%"><stop offset="0%" stop-color="#ddfffd"/><stop offset="33%" stop-color="#6dd4ff"/><stop offset="67%" stop-color="#247adf"/><stop offset="100%" stop-color="#1f448f"/></linearGradient>
+  <linearGradient id="leaf" x2="100%" y2="100%"><stop offset="0%" stop-color="#ffffff"/><stop offset="33%" stop-color="#6afdfe"/><stop offset="67%" stop-color="#85d0ff"/><stop offset="100%" stop-color="#5888ff"/></linearGradient>
+  <linearGradient id="middle" x2="0%" y2="100%"><stop offset="0%" stop-color="#89fbff"/><stop offset="33%" stop-color="#1cb8cf"/><stop offset="67%" stop-color="#176af8"/><stop offset="100%" stop-color="#173c9a"/></linearGradient>
+  <radialGradient id="cover" cx="27%" cy="16%" r="89%"><stop offset="0%" stop-color="#ceffff"/><stop offset="25%" stop-color="#70e5ff"/><stop offset="50%" stop-color="#3491e9"/><stop offset="75%" stop-color="#3750bc"/><stop offset="100%" stop-color="#312e95"/></radialGradient>
+  <linearGradient id="edge" ><stop offset="0%" stop-color="#b0ffff"/><stop offset="20%" stop-color="#23abef"/><stop offset="40%" stop-color="#3072df"/><stop offset="60%" stop-color="#75c6ff"/><stop offset="80%" stop-color="#16f2ed"/><stop offset="100%" stop-color="#2c64c3"/></linearGradient>
+  <linearGradient id="frost" x2="0%" y2="100%"><stop offset="0%" stop-color="#f7ffff" stop-opacity=".85"/><stop offset="100%" stop-color="#83edff" stop-opacity=".05"/></linearGradient>
+  <linearGradient id="pearl" x2="100%" y2="100%"><stop offset="0%" stop-color="#ffffff"/><stop offset="33%" stop-color="#d4faff"/><stop offset="67%" stop-color="#c2f5ff"/><stop offset="100%" stop-color="#79d1fe"/></linearGradient>
+  <path id="spark" d="M0-9Q.6-1 7 0Q.7.7 0 9Q-.7.7-7 0Q-.6-1 0-9Z" fill="white"/>
+ </defs>
+ <ellipse cx="64" cy="112" rx="53" ry="10" fill="url(#shadow)"/>
+ <g stroke-linejoin="round">
+  <g transform="matrix(.95 -.27 .06 .99 12 31)">
+   <rect x="0" y="0" width="71" height="77" rx="11" fill="url(#rear)" stroke="url(#leaf)" stroke-width="2.5"/>
+   <path d="M1 56V10Q1 1 11 1H61L1 65Z" fill="url(#frost)"/>
+   <path d="M6 63V13Q6 7 13 7H54" stroke="#eefffc" stroke-width="1.4" opacity=".85"/>
+  </g>
+  <g transform="matrix(.95 -.27 .06 .99 25 35)">
+   <rect width="71" height="77" rx="11" fill="url(#middle)" stroke="url(#leaf)" stroke-width="2.5"/>
+   <path d="M6 62V13Q6 7 13 7H54" stroke="#eeffff" stroke-width="1.4" opacity=".75"/>
+  </g>
+  <g transform="matrix(.97 -.26 .06 1 37 40)">
+   <rect x="1" y="3" width="72" height="75" rx="11" fill="url(#edge)" stroke="#59a1f8" stroke-width="1.6"/>
+   <rect width="72" height="74" rx="11" fill="url(#cover)" stroke="url(#leaf)" stroke-width="2"/>
+   <path d="M1 47V12Q1 1 12 1H60Q69 1 71 10Q40 11 1 47Z" fill="url(#frost)" opacity=".59"/>
+   <rect x="5" y="5" width="62" height="64" rx="8" stroke="#d6faff" stroke-opacity=".34"/>
+   <path id="note" d="M25 45V22Q25 19 28 19L51 16Q54 16 54 19V49Q54 56 45 56C34 56 36 43 48 44V27L31 29V50Q31 57 22 57C10 57 13 44 25 45Z" fill="#123d96" transform="translate(1 3)"/>
+   <path d="M25 45V22Q25 19 28 19L51 16Q54 16 54 19V49Q54 56 45 56C34 56 36 43 48 44V27L31 29V50Q31 57 22 57C10 57 13 44 25 45Z" fill="url(#pearl)" stroke="#efffff" stroke-width="1.8"/>
+   <path d="M3 24V11Q3 3 11 3H30" stroke="white" stroke-width="1.5" stroke-linecap="round"/>
+  </g>
+ </g>
+ <use href="#spark" transform="translate(30 26) scale(1.04)"/><use href="#spark" transform="translate(112 49) scale(0.67)"/><use href="#spark" transform="translate(102 100) scale(0.51)"/>
+</svg>

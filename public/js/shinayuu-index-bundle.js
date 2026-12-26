@@ -22911,7 +22911,7 @@ void main(){ vec4 t = texture2D(uDotTex, gl_PointCoord); if (t.a < 0.02) discard
       }
       shelfVisibility += (targetVis - shelfVisibility) * (targetVis > shelfVisibility ? 0.22 : 0.18);
       if (shelfVisibility < 0.01 && targetVis === 0) shelfVisibility = 0;
-      group.visible = appRevealed && (mode !== 'side' || shelfVisibility > 0) && (allItems.length > 0 || (contentList && contentList.isOpen()));
+      group.visible = appRevealed && !emptyHomeActive && (mode !== 'side' || shelfVisibility > 0) && (allItems.length > 0 || (contentList && contentList.isOpen()));
       if (connectorParticles) connectorParticles.visible = group.visible && mode === 'stage';
       if (floorMirror) floorMirror.visible = group.visible && mode === 'stage';
       if (mode === 'side') {
@@ -22979,7 +22979,7 @@ void main(){ vec4 t = texture2D(uDotTex, gl_PointCoord); if (t.a < 0.02) discard
         scene.add(group);
       }
       shelfVisibility = 1;
-      group.visible = !document.body.classList.contains('splash-active');
+      group.visible = !emptyHomeActive && !document.body.classList.contains('splash-active');
       rebuild(true);
       if (typeof markRenderInteraction === 'function') markRenderInteraction('shelf-catalog-visible', 900);
       return true;
@@ -26124,7 +26124,6 @@ function homeDashboardVideoShouldPlay() {
     && typeof emptyHomeActive !== 'undefined'
     && !!emptyHomeActive
     && !!document.body
-    && !document.body.classList.contains('studio-open')
     && document.body.classList.contains('empty-home-active');
 }
 
@@ -28603,7 +28602,6 @@ function isHomeBlankDismissClick(e) {
   var target = e.target;
   if (!target || !target.closest) return false;
   var blockedSelector = [
-    '#studio',
     'button',
     'a',
     'input',
@@ -53153,8 +53151,6 @@ function maybeRunStartupLoginGuide(source) {
   startupLoginGuideShown = true;
   setTimeout(function () {
     if (loginStatus.loggedIn || playing || immersiveMode || document.body.classList.contains('splash-active')) return;
-    // Studio has a persistent sign-in action. Never interrupt browsing with a delayed modal.
-    if (document.body.classList.contains('studio-open')) return;
     runLoginGuideParticles(function () { showLoginModal({ guided: true, source: source || 'startup' }); });
   }, source === 'splash' ? 6200 : 2600);
 }
@@ -57817,10 +57813,6 @@ function animate() {
     if (perfProbe && perfProbe.mark) perfProbe.mark('frame.total', splashFrameCostMs);
     return;
   }
-  // The Studio home is opaque. Keep playback analysis and desktop overlays alive
-  // but do not draw the covered stage. The next frame restores it on exit.
-  const stageCovered = document.body.classList.contains('studio-open');
-  if (stageCovered && !playing && !mainLoopPlaybackIsRunning() && !(fx && (fx.desktopLyrics || fx.wallpaperMode))) return;
   pointerParallax.x += (pointerTarget.x - pointerParallax.x) * 0.040;
   pointerParallax.y += (pointerTarget.y - pointerParallax.y) * 0.040;
 
@@ -58092,8 +58084,12 @@ function animate() {
   var skullPresetActive = fx && fx.preset === SKULL_PRESET_INDEX;
   var presetUsesStarRiverParticles = fx && (Number(fx.preset) === 5 || (typeof SONIC_PRESET_INDEX !== 'undefined' && Number(fx.preset) === SONIC_PRESET_INDEX));
   var presetStarRiverMuted = presetUsesStarRiverParticles && fx.backgroundStarRiver === false;
-  particles.visible = !skullPresetActive && !presetStarRiverMuted;
-  if (bloomParticles) bloomParticles.visible = !skullPresetActive && !presetStarRiverMuted && fx.bloom && fx.bloomStrength > 0.01;
+  // No album exists yet during the deferred starfield bootstrap. Avoid a
+  // full rectangular grid of placeholder particles behind the dashboard.
+  const placeholderCover = emptyHomeActive && !playing && currentIdx < 0 &&
+    !currentCoverSource && Number(fx.preset) === 0 && !startupVisualPreviewActive;
+  particles.visible = !placeholderCover && !skullPresetActive && !presetStarRiverMuted;
+  if (bloomParticles) bloomParticles.visible = particles.visible && fx.bloom && fx.bloomStrength > 0.01;
   if (floatGroup) floatGroup.visible = !skullPresetActive;
   if (backCoverGroup) backCoverGroup.visible = !skullPresetActive;
   var targetRotY = orbit.centerLocked ? 0 : (headParallax.active ? headParallax.x * 0.5 : 0) + gestureRotation.y;
@@ -58145,7 +58141,7 @@ function animate() {
   }
 
   var rendererPerfStart = performance.now();
-  if (!stageCovered) renderer.render(scene, camera);
+  renderer.render(scene, camera);
   if (perfProbe && perfProbe.markSince) perfProbe.markSince('renderer.render', rendererPerfStart);
   var frameCostMs = performance.now() - framePerfStart;
   if (typeof sampleAdaptiveFrameCost === 'function') {

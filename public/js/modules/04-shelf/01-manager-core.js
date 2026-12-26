@@ -790,7 +790,7 @@ void main(){ vec4 t = texture2D(uDotTex, gl_PointCoord); if (t.a < 0.02) discard
       }
       shelfVisibility += (targetVis - shelfVisibility) * (targetVis > shelfVisibility ? 0.22 : 0.18);
       if (shelfVisibility < 0.01 && targetVis === 0) shelfVisibility = 0;
-      group.visible = appRevealed && (mode !== 'side' || shelfVisibility > 0) && (allItems.length > 0 || (contentList && contentList.isOpen()));
+      group.visible = appRevealed && !emptyHomeActive && (mode !== 'side' || shelfVisibility > 0) && (allItems.length > 0 || (contentList && contentList.isOpen()));
       if (connectorParticles) connectorParticles.visible = group.visible && mode === 'stage';
       if (floorMirror) floorMirror.visible = group.visible && mode === 'stage';
       if (mode === 'side') {
@@ -858,7 +858,7 @@ void main(){ vec4 t = texture2D(uDotTex, gl_PointCoord); if (t.a < 0.02) discard
         scene.add(group);
       }
       shelfVisibility = 1;
-      group.visible = !document.body.classList.contains('splash-active');
+      group.visible = !emptyHomeActive && !document.body.classList.contains('splash-active');
       rebuild(true);
       if (typeof markRenderInteraction === 'function') markRenderInteraction('shelf-catalog-visible', 900);
       return true;

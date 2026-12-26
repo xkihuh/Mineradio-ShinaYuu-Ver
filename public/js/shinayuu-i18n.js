@@ -206,6 +206,128 @@ Object.keys(SHINAYUU_ALPHA3_0_6_3_TEXT).forEach(function(k){SOURCE[k]=SHINAYUU_A
 var SHINAYUU_2_0_3_PLAYBACK_TEXT={"Bài hiện tại bị mất luồng phát; đang chuyển sang bài tiếp theo trong hàng chờ.":["Bài hiện tại bị mất luồng phát; đang chuyển sang bài tiếp theo trong hàng chờ.","The current track lost its playback stream; moving to the next item in the queue."],"Bài hiện tại vẫn không phát được sau khi làm mới liên kết; đang tự bỏ qua để hàng chờ tiếp tục.":["Bài hiện tại vẫn không phát được sau khi làm mới liên kết; đang tự bỏ qua để hàng chờ tiếp tục.","The current track still cannot play after refreshing its stream; skipping it so the queue can continue."],"Luồng phát có thể đã hết hạn hoặc bị kẹt; ứng dụng đang lấy liên kết mới và giữ đúng vị trí hiện tại.":["Luồng phát có thể đã hết hạn hoặc bị kẹt; ứng dụng đang lấy liên kết mới và giữ đúng vị trí hiện tại.","The playback stream may have expired or become stuck; the app is fetching a fresh stream while keeping the current position."],"Không thể khôi phục bài hiện tại; đang tự đổi nguồn hoặc chuyển sang bài tiếp theo.":["Không thể khôi phục bài hiện tại; đang tự đổi nguồn hoặc chuyển sang bài tiếp theo.","The current track could not be recovered; switching source or moving to the next track automatically."],"Khôi phục luồng phát thất bại; đang tự chuyển sang bài tiếp theo.":["Khôi phục luồng phát thất bại; đang tự chuyển sang bài tiếp theo.","Playback stream recovery failed; moving to the next track automatically."]};
 Object.keys(SHINAYUU_2_0_3_PLAYBACK_TEXT).forEach(function(k){SOURCE[k]=SHINAYUU_2_0_3_PLAYBACK_TEXT[k];});
 var APP={"vi":{"enter":"Nhấn để bắt đầu","cancel":"Hủy","searchNow":"Tìm nhạc ngay","useBoth":"Dùng cả hai nguồn","accountInfo":"Tài khoản","loginIntroTitle":"Trình phát nhạc và sân khấu hình ảnh trong một ứng dụng","loginIntroBody":"YouTube và Spotify là hai nguồn phát độc lập. Spotify phát trực tiếp bằng Spotify Player/Connect sau khi kết nối tài khoản Premium.","spotifyConfigNote":"Trong Settings của ứng dụng Spotify, thêm đúng URI ở trên, nhấn Add rồi Save.","spotifyRedirectRequired":"Redirect URI bắt buộc — phải thêm chính xác trong Spotify Dashboard","copyRedirect":"Sao chép Redirect URI","openDashboard":"Mở Spotify Dashboard","searchSongs":"Tìm bài hát, nghệ sĩ...","searchSpotify":"Tìm trên Spotify...","searchYouTube":"Tìm trên YouTube...","searchPodcast":"Tìm podcast, radio...","searchHistory":"Lịch sử tìm kiếm","clear":"Xóa","searching":"Đang tìm “{q}”…","noSongs":"Không tìm thấy bài hát phù hợp","spotifyConnect":"Kết nối Spotify","spotifyConnecting":"Đang chờ đăng nhập Spotify…","spotifyConnected":"Đã kết nối Spotify","spotifyNeedsClient":"Hãy nhập và lưu Spotify Client ID trước.","spotifySaved":"Đã lưu cấu hình Spotify.","youtubeReady":"YouTube đã sẵn sàng — không cần đăng nhập.","youtubeDescription":"Tìm kiếm và phát nhạc YouTube công khai. Không cần tài khoản.","login":"Đăng nhập","logout":"Ngắt kết nối","close":"Đóng","save":"Lưu","settings":"Cấu hình","spotify":"Spotify","youtube":"YouTube","sourceBoth":"Spotify + YouTube","next":"Phát tiếp theo","favorite":"Yêu thích","unfavorite":"Bỏ yêu thích","addPlaylist":"Thêm vào playlist","loginRequired":"Cần kết nối {provider} để tiếp tục","vipRequired":"Bài hát này cần quyền {provider} phù hợp","unavailable":"Không có URL phát phù hợp","tryOther":"Hãy thử phiên bản từ nguồn còn lại","accountDetails":"Thông tin tài khoản","publicSource":"Nguồn công khai","premium":"Premium","free":"Free","homePulseKicker":"SHINAYUU PULSE · VISUAL MUSIC","homePulseTitleA":"Nghe âm thanh.","homePulseTitleB":"Nhìn thấy nhịp điệu.","homePulseSub":"Phát trực tiếp từ YouTube hoặc Spotify, đồng bộ thư viện và giữ nguyên trải nghiệm hình ảnh đặc trưng.","exploreYouTube":"Khám phá YouTube Music","connectSpotifyHome":"Kết nối Spotify"},"en":{"enter":"Click to enter","cancel":"Cancel","searchNow":"Search music","useBoth":"Use both sources","accountInfo":"Account","loginIntroTitle":"A music player and visual stage in one app","loginIntroBody":"YouTube and Spotify are independent playback sources. Spotify plays directly through Spotify Player/Connect after a Premium account is connected.","spotifyConfigNote":"In your Spotify app Settings, add the exact URI above, click Add, then Save.","spotifyRedirectRequired":"Required Redirect URI — it must match exactly in Spotify Dashboard","copyRedirect":"Copy Redirect URI","openDashboard":"Open Spotify Dashboard","searchSongs":"Search songs or artists...","searchSpotify":"Search Spotify...","searchYouTube":"Search YouTube...","searchPodcast":"Search podcasts or radio...","searchHistory":"Search history","clear":"Clear","searching":"Searching “{q}”…","noSongs":"No matching songs found","spotifyConnect":"Connect Spotify","spotifyConnecting":"Waiting for Spotify sign-in…","spotifyConnected":"Spotify connected","spotifyNeedsClient":"Enter and save a Spotify Client ID first.","spotifySaved":"Spotify configuration saved.","youtubeReady":"YouTube is ready — no sign-in required.","youtubeDescription":"Search and play public YouTube music. No account required.","login":"Sign in","logout":"Disconnect","close":"Close","save":"Save","settings":"Configuration","spotify":"Spotify","youtube":"YouTube","sourceBoth":"Spotify + YouTube","next":"Play next","favorite":"Like","unfavorite":"Unlike","addPlaylist":"Add to playlist","loginRequired":"Connect {provider} to continue","vipRequired":"This track requires suitable {provider} access","unavailable":"No playable URL was returned","tryOther":"Try the version from the other source","accountDetails":"Account details","publicSource":"Public source","premium":"Premium","free":"Free","homePulseKicker":"SHINAYUU PULSE · VISUAL MUSIC","homePulseTitleA":"Hear the sound.","homePulseTitleB":"See the rhythm.","homePulseSub":"Play directly from YouTube or Spotify, sync your library, and keep the signature visual experience.","exploreYouTube":"Explore YouTube Music","connectSpotifyHome":"Connect Spotify"}};
+// Use complete console labels before the generic word-by-word fallback.
+Object.assign(SOURCE,{
+  "搜索功能，如：粒子、缓存、歌词":["Tìm hiệu ứng hoặc cài đặt","Search effects or settings"],
+  "先选整体风格，再进入细节调整":["Chọn một hiệu ứng rồi tinh chỉnh theo ý bạn.","Choose an effect, then fine-tune it."],
+  "恢复全部默认参数":["Đưa mọi thông số về mặc định","Restore all default settings"],
+  "颜色、封面、图片、视频与 Wallpaper Engine":["Màu sắc, ảnh bìa, video và Wallpaper Engine","Colors, artwork, video and Wallpaper Engine"],
+  "封面渐变":["Chuyển màu theo ảnh bìa","Cover gradient"],
+  "封面原图 / 图片 / 视频":["Ảnh bìa gốc, ảnh hoặc video","Original artwork, image or video"],
+  "先选择封面、图片或视频":["Chọn ảnh bìa, ảnh hoặc video trước","Select artwork, an image or a video first"],
+  "译文字号":["Cỡ chữ bản dịch","Translation size"],
+  "译文透明":["Độ trong suốt bản dịch","Translation opacity"],
+  "颜色与光效":["Màu và ánh sáng","Colors and lighting"],
+  "字体、字重、大小、位置和角度":["Kiểu chữ, độ đậm, kích thước, vị trí và góc","Typeface, weight, size, position and angle"],
+  "整体律动、景深、封面和电影镜头":["Nhịp điệu, chiều sâu, ảnh bìa và máy quay","Rhythm, depth, artwork and camera"],
+  "显示方式":["Chế độ hiển thị","Display mode"],
+  "模式、镜头、常驻状态和内容来源":["Vị trí kệ, máy quay, tự ẩn và nguồn nội dung","Shelf placement, camera, auto-hide and content source"],
+  "外观与位置":["Giao diện và vị trí","Appearance and position"],
+  "歌单架颜色、大小、位置和透明度":["Màu sắc, kích thước, vị trí và độ trong suốt của kệ","Shelf color, size, position and opacity"],
+  "详情页位置":["Vị trí trang chi tiết","Detail view placement"],
+  "详情页动画":["Chuyển động trang chi tiết","Detail view animation"],
+  "摄像头手势触碰开关":["Bật hoặc tắt điều khiển bằng cử chỉ","Enable or disable gesture controls"],
+  "启动与退出":["Khởi động và thoát","Startup and exit"],
+  "关闭窗口行为和恢复播放方式":["Cách đóng cửa sổ và tiếp tục phát nhạc","Window behavior and playback resume options"],
+  "播放输出":["Đầu ra âm thanh","Audio output"],
+  "缓存与存储":["Bộ nhớ đệm và lưu trữ","Cache and storage"],
+  "实验功能":["Tính năng thử nghiệm","Experimental features"],
+  "其他设置":["Cài đặt khác","Other settings"]
+});
+Object.assign(SOURCE,{
+  "LISTENING TODAY · HÔM NAY": [
+    "Hôm nay",
+    "Listening today"
+  ],
+  "NEXT UP · TIẾP THEO": [
+    "Tiếp theo",
+    "Next up"
+  ],
+  "QUICK DISCOVERY · KHÁM PHÁ NHANH": [
+    "Dành cho bạn",
+    "For you"
+  ],
+  "DISCOVER · KHÁM PHÁ": [
+    "Khám phá",
+    "Discover"
+  ],
+  "PLATFORM PICKS · GỢI Ý": [
+    "Từ nền tảng",
+    "Platform picks"
+  ],
+  "Listening Profile": [
+    "Hồ sơ nghe nhạc",
+    "Listening profile"
+  ],
+  "Smart Queue": [
+    "Hàng chờ tự động",
+    "Smart Queue"
+  ],
+  "ShinaYuu Music": [
+    "ShinaYuu Music",
+    "ShinaYuu Music"
+  ],
+  "— ShinaYuu Music": [
+    "— ShinaYuu Music",
+    "— ShinaYuu Music"
+  ],
+  "YouTube Music": [
+    "YouTube Music",
+    "YouTube Music"
+  ],
+  "Chưa có dữ liệu": [
+    "Chưa có",
+    "No data"
+  ],
+  "Sẽ được tạo sau khi bắt đầu phát": [
+    "Nghệ sĩ nổi bật",
+    "Top artist"
+  ],
+  "Nhạc phát gần đây sẽ xuất hiện ở đây": [
+    "Từ hàng chờ gần nhất",
+    "From your last queue"
+  ],
+  "Mở thư viện playlist bên trái": [
+    "Mở thư viện nhạc",
+    "Open music library"
+  ],
+  "Kết nối để đồng bộ gợi ý hôm nay": [
+    "Kết nối để đồng bộ",
+    "Connect to sync"
+  ],
+  "Các bài đã phát sẽ xuất hiện tại đây": [
+    "Xem lịch sử nghe",
+    "View listening history"
+  ],
+  "Gợi ý từ Daily Mix, lịch sử nghe, kết quả tìm kiếm và thư viện local": [
+    "Từ lịch sử và thư viện",
+    "From history and library"
+  ],
+  "Mở tìm kiếm để khám phá thêm nội dung từ các nguồn nhạc hiện có": [
+    "Tìm bài hát và nghệ sĩ",
+    "Find tracks and artists"
+  ],
+  "Sử dụng dữ liệu gợi ý từ Spotify, YouTube Music và thư viện local": [
+    "Spotify, YouTube Music và nhạc trên máy",
+    "Spotify, YouTube Music and local tracks"
+  ],
+  "Hàng chờ chưa có bài hát": [
+    "Hàng chờ trống",
+    "Queue is empty"
+  ],
+  "Nhấn để mở thư viện nhạc": [
+    "Mở thư viện nhạc",
+    "Open music library"
+  ],
+  "Bài hát và sở thích cá nhân": [
+    "Bài hát và sở thích",
+    "Music and preferences"
+  ],
+  "Radio và playlist đề xuất": [
+    "Radio và playlist",
+    "Radio and playlists"
+  ]
+});
 var reverse={vi:Object.create(null),en:Object.create(null)};
 Object.keys(SOURCE).forEach(function(key){var pair=SOURCE[key];if(pair&&pair[0]&&!reverse.vi[pair[0]])reverse.vi[pair[0]]=pair;if(pair&&pair[1]&&!reverse.en[pair[1]])reverse.en[pair[1]]=pair;});
 var sourceKeys=Object.keys(SOURCE).sort(function(a,b){return b.length-a.length;});

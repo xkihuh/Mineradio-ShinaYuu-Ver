@@ -1,5 +1,10 @@
 # Changelog
 
+## 2.2.4 — Spatial Home
+
+- Restores the original Home and stage interactions and refreshes the player, queue, search, dialogs and six DIY tabs.
+- Introduces a ringed planet in the existing Three.js scene with a static fallback and a persistent switch. Personal backgrounds retain priority.
+
 ## 2.2.3 — Studio 3D
 
 - Studio 3D adds an interactive Daily Mix cover, mood searches and a player bar to the home screen. Users can switch back to Classic home or turn off 3D motion.
@@ -73,6 +78,11 @@
 
 # Changelog
 
+## 2.2.4 — Spatial Home
+
+- Restores the original Home and stage interactions and refreshes the player, queue, search, dialogs and six DIY tabs.
+- Introduces a ringed planet in the existing Three.js scene with a static fallback and a persistent switch. Personal backgrounds retain priority.
+
 ## 2.1.1
 
 - Fixed the Discord Connect panel falling back to native white inputs and oversized SVG/button rendering when the external fixes stylesheet was missing, stale or incompletely uploaded.
@@ -125,6 +135,11 @@
 - Kept Discord Rich Presence, Lyrics Sync 2.0, provider-owned AutoMix, updater and Windows release pipeline from 2.0.8.
 
 # Changelog
+
+## 2.2.4 — Spatial Home
+
+- Restores the original Home and stage interactions and refreshes the player, queue, search, dialogs and six DIY tabs.
+- Introduces a ringed planet in the existing Three.js scene with a static fallback and a persistent switch. Personal backgrounds retain priority.
 
 ## 2.0.8
 

@@ -1,0 +1,56 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="110" height="110" viewBox="0 0 128 128" fill="none">
+ <defs>
+  <radialGradient id="shadow" cy="50%" r="50%"><stop offset="0%" stop-color="#af47b5" stop-opacity=".56"/><stop offset="100%" stop-color="#af47b5" stop-opacity="0"/></radialGradient>
+  <linearGradient id="violet" x2="0%" y2="100%"><stop offset="0%" stop-color="#d5b6ff"/><stop offset="33%" stop-color="#ad77f8"/><stop offset="67%" stop-color="#6a43cf"/><stop offset="100%" stop-color="#8a75ff"/></linearGradient>
+  <linearGradient id="pink" x2="0%" y2="100%"><stop offset="0%" stop-color="#ffe0e9"/><stop offset="33%" stop-color="#ff8abb"/><stop offset="67%" stop-color="#ea61a3"/><stop offset="100%" stop-color="#af49af"/></linearGradient>
+  <linearGradient id="petal" x2="0%" y2="100%"><stop offset="0%" stop-color="#ffe0f3"/><stop offset="33%" stop-color="#fb7cd1"/><stop offset="67%" stop-color="#ac58ec"/><stop offset="100%" stop-color="#9167f4"/></linearGradient>
+  <linearGradient id="rim" x2="100%" y2="100%"><stop offset="0%" stop-color="#ffffff"/><stop offset="33%" stop-color="#ffbce6"/><stop offset="67%" stop-color="#a885fc"/><stop offset="100%" stop-color="#ffe3f9"/></linearGradient>
+  <linearGradient id="spec" x2="0%" y2="100%"><stop offset="0%" stop-color="#ffffff"/><stop offset="60%" stop-color="#fff0ff" stop-opacity=".25"/><stop offset="100%" stop-color="#efdefe" stop-opacity=".05"/></linearGradient>
+  <linearGradient id="bevel" ><stop offset="0%" stop-color="#f9edff" stop-opacity=".32"/><stop offset="22%" stop-color="#fffdff" stop-opacity=".24"/><stop offset="52%" stop-color="#ff9ade" stop-opacity="0"/><stop offset="75%" stop-color="#53267a" stop-opacity=".29"/><stop offset="100%" stop-color="#ffcadd" stop-opacity=".2"/></linearGradient>
+  <linearGradient id="orbit" ><stop offset="0%" stop-color="#bba8ff"/><stop offset="25%" stop-color="#fff3fe"/><stop offset="50%" stop-color="#ffb2dc"/><stop offset="75%" stop-color="#b698ff"/><stop offset="100%" stop-color="#ffb7da"/></linearGradient>
+  <linearGradient id="arc" ><stop offset="0%" stop-color="#6d4ab3"/><stop offset="33%" stop-color="#cc6ac4"/><stop offset="67%" stop-color="#9660da"/><stop offset="100%" stop-color="#613d9e"/></linearGradient>
+  <path id="spark" d="M0-9Q.6-1 7 0Q.7.7 0 9Q-.7.7-7 0Q-.6-1 0-9Z" fill="white"/>
+ </defs>
+ <ellipse cx="64" cy="112" rx="53" ry="10" fill="url(#shadow)"/>
+ <g transform="rotate(-19 64 64)">
+  <path d="M7 63A57 20 0 1 1 121 63L118 63A54 14 0 1 0 10 63Z" fill="url(#arc)" stroke="#f5a8ec" stroke-width="1"/>
+ </g>
+ <g transform="rotate(11 64 64)">
+  <g transform="translate(17 53)">
+   <rect width="14" height="32" rx="7" fill="url(#violet)" stroke="url(#rim)" stroke-width="1.4"/>
+   <rect width="14" height="32" rx="7" fill="url(#bevel)"/>
+   <path d="M3 23V7Q3 3 7 3" stroke="url(#spec)" stroke-linecap="round" stroke-width="1.8"/>
+   <path d="M10 29Q12 28 12 24" stroke="#ffe6ff" stroke-opacity=".64" stroke-width="1" stroke-linecap="round"/>
+  </g>
+  <g transform="translate(37 30)">
+   <rect width="14" height="67" rx="7" fill="url(#petal)" stroke="url(#rim)" stroke-width="1.4"/>
+   <rect width="14" height="67" rx="7" fill="url(#bevel)"/>
+   <path d="M3 58V7Q3 3 7 3" stroke="url(#spec)" stroke-linecap="round" stroke-width="1.8"/>
+   <path d="M10 64Q12 63 12 59" stroke="#ffe6ff" stroke-opacity=".64" stroke-width="1" stroke-linecap="round"/>
+  </g>
+  <g transform="translate(57 14)">
+   <rect width="14" height="94" rx="7" fill="url(#pink)" stroke="url(#rim)" stroke-width="1.4"/>
+   <rect width="14" height="94" rx="7" fill="url(#bevel)"/>
+   <path d="M3 85V7Q3 3 7 3" stroke="url(#spec)" stroke-linecap="round" stroke-width="1.8"/>
+   <path d="M10 91Q12 90 12 86" stroke="#ffe6ff" stroke-opacity=".64" stroke-width="1" stroke-linecap="round"/>
+  </g>
+  <g transform="translate(77 31)">
+   <rect width="14" height="60" rx="7" fill="url(#petal)" stroke="url(#rim)" stroke-width="1.4"/>
+   <rect width="14" height="60" rx="7" fill="url(#bevel)"/>
+   <path d="M3 51V7Q3 3 7 3" stroke="url(#spec)" stroke-linecap="round" stroke-width="1.8"/>
+   <path d="M10 57Q12 56 12 52" stroke="#ffe6ff" stroke-opacity=".64" stroke-width="1" stroke-linecap="round"/>
+  </g>
+  <g transform="translate(97 42)">
+   <rect width="14" height="32" rx="7" fill="url(#violet)" stroke="url(#rim)" stroke-width="1.4"/>
+   <rect width="14" height="32" rx="7" fill="url(#bevel)"/>
+   <path d="M3 23V7Q3 3 7 3" stroke="url(#spec)" stroke-linecap="round" stroke-width="1.8"/>
+   <path d="M10 29Q12 28 12 24" stroke="#ffe6ff" stroke-opacity=".64" stroke-width="1" stroke-linecap="round"/>
+  </g>
+ </g>
+ <g transform="rotate(-19 64 64)">
+  <path d="M7 63A57 22 0 1 0 121 63L118 63A54 16 0 1 1 10 63Z" fill="url(#arc)"/>
+  <path d="M7 63A57 19 0 1 0 121 63L118 63A54 14 0 1 1 10 63Z" fill="url(#orbit)" stroke="#fff0ff" stroke-width=".9"/>
+  <ellipse cx="93" cy="78" rx="5.5" ry="5.5" fill="url(#pink)" stroke="white" stroke-width="1.3"/>
+ </g>
+ <use href="#spark" transform="translate(49 29) scale(1.1)"/><use href="#spark" transform="translate(33 37) scale(0.56)"/><use href="#spark" transform="translate(102 25) scale(0.81)"/><use href="#spark" transform="translate(88 91) scale(0.51)"/>
+</svg>

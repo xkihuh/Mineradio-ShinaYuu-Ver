@@ -1,0 +1,30 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="110" height="110" viewBox="0 0 128 128" fill="none">
+ <defs>
+  <radialGradient id="shadow" cy="50%" r="50%"><stop offset="0%" stop-color="#3d28de" stop-opacity=".56"/><stop offset="100%" stop-color="#3d28de" stop-opacity="0"/></radialGradient>
+  <linearGradient id="edge" ><stop offset="0%" stop-color="#5e76fb"/><stop offset="14%" stop-color="#8aafff"/><stop offset="29%" stop-color="#38379a"/><stop offset="43%" stop-color="#a881ff"/><stop offset="57%" stop-color="#6548cf"/><stop offset="71%" stop-color="#28277b"/><stop offset="86%" stop-color="#6fdfff"/><stop offset="100%" stop-color="#483bb2"/></linearGradient>
+  <linearGradient id="rim" x2="100%" y2="100%"><stop offset="0%" stop-color="#ffffff"/><stop offset="25%" stop-color="#a8f9ff"/><stop offset="50%" stop-color="#707dff"/><stop offset="75%" stop-color="#ffcefa"/><stop offset="100%" stop-color="#7476ff"/></linearGradient>
+  <radialGradient id="vinyl" cx="27%" cy="16%" r="89%"><stop offset="0%" stop-color="#9bdcff"/><stop offset="25%" stop-color="#665de1"/><stop offset="50%" stop-color="#3b339d"/><stop offset="75%" stop-color="#171554"/><stop offset="100%" stop-color="#5754cb"/></radialGradient>
+  <linearGradient id="shine" ><stop offset="0%" stop-color="#a9ffff" stop-opacity=".97"/><stop offset="42%" stop-color="#c496ff" stop-opacity=".06"/><stop offset="58%" stop-color="#93adff" stop-opacity=".03"/><stop offset="100%" stop-color="#ffb6ff" stop-opacity=".93"/></linearGradient>
+  <linearGradient id="middle" x2="100%" y2="100%"><stop offset="0%" stop-color="#d7fcff"/><stop offset="33%" stop-color="#8294fe"/><stop offset="67%" stop-color="#6241cd"/><stop offset="100%" stop-color="#33277e"/></linearGradient>
+  <linearGradient id="pearl" x2="100%" y2="100%"><stop offset="0%" stop-color="#ffffff"/><stop offset="50%" stop-color="#d7feff"/><stop offset="100%" stop-color="#e3c7ff"/></linearGradient>
+  <path id="spark" d="M0-9Q.6-1 7 0Q.7.7 0 9Q-.7.7-7 0Q-.6-1 0-9Z" fill="white"/>
+ </defs>
+ <ellipse cx="64" cy="112" rx="53" ry="10" fill="url(#shadow)"/>
+ <g transform="translate(64 59) rotate(-32) scale(1 .81)">
+  <path d="M-54 0v8a54 54 0 0 0 108 0V0Z" fill="url(#edge)" stroke="#a2abff" stroke-width=".8"/>
+  <circle r="54" fill="url(#vinyl)" stroke="url(#rim)" stroke-width="2.5"/>
+  <path d="M-50-16A52 52 0 0 1-23-46L23 46A52 52 0 0 1 50 16ZM-52 3A52 52 0 0 0-32 41L32-41A52 52 0 0 1 52-3Z" fill="url(#shine)"/>
+  <g stroke="url(#rim)" stroke-width=".95" opacity=".62">
+   <circle r="49"/><circle r="45"/><circle r="42"/><circle r="37"/><circle r="33"/><circle r="29"/>
+  </g>
+  <path d="M-51-5A51 51 0 0 1-9-50M50 10A51 51 0 0 1 23 45" stroke="white" stroke-width="1.7" stroke-linecap="round"/>
+  <circle cy="2" r="25" fill="#241d78"/>
+  <circle r="24" fill="url(#middle)" stroke="url(#rim)" stroke-width="2"/>
+  <circle r="21" stroke="#f3faff" stroke-opacity=".33"/>
+  <g transform="rotate(28)">
+   <path d="M-7-9Q-7-12-4-11L12-1Q15 1 12 4L-4 15Q-7 16-7 13Z" fill="#3829a6"/>
+   <path d="M-8-12Q-8-15-5-14L12-3Q15-1 12 2L-5 13Q-8 14-8 11Z" fill="url(#pearl)" stroke="white" stroke-width="1.4" stroke-linejoin="round"/>
+  </g>
+ </g>
+ <use href="#spark" transform="translate(40 23) scale(1.02)"/><use href="#spark" transform="translate(28 30) scale(0.48)"/><use href="#spark" transform="translate(105 84) scale(0.82)"/>
+</svg>

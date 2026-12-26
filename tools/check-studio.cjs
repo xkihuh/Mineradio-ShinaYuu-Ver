@@ -22,74 +22,67 @@ async function check(page) {
     localStorage.setItem('mineradio-visual-guide-seen-v2','1');
     window.desktopWindow = { isDesktop:true, onStateChange() {} };
   });
-  await page.goto('http://localhost/');
-  const click = key => page.locator('#studio [data-action="' + key + '"]').first().click();
-  await page.waitForSelector('body.studio-open #studio');
-  await page.evaluate(() => document.fonts.ready);
-  await page.waitForSelector('#shinayuu-native-settings-section', {state:'attached', timeout:8000});
+  page.setDefaultTimeout(7000);
+  await page.goto('http://localhost/',{waitUntil:'domcontentloaded',timeout:75000});
+  await page.waitForSelector('body.empty-home-active #empty-home.sy-orbit-on');
+  await page.waitForSelector('#shinayuu-native-settings-section', { state:'attached', timeout:8000 });
   await page.evaluate(() => {
-    const draw = renderer.render.bind(renderer);
-    window.stageDraws = 0;
-    renderer.render = (...args) => { window.stageDraws++; return draw(...args); };
+    // Keep the delayed guest sign-in tour out of this layout test.
+    window.runLoginGuideParticles = () => {};
+    window.showLoginModal = () => {};
   });
+  await page.evaluate(() => document.fonts.ready);
   for (const [width,height] of [[540,720],[960,540],[1280,720],[1366,768],[1920,1080],[1440,900]]) {
     await page.setViewportSize({width,height});
-    await page.waitForTimeout(360);
+    await page.waitForTimeout(480);
     const issues = await page.evaluate(() => {
       const box = selector => document.querySelector(selector).getBoundingClientRect();
       const problems = [];
       if (box('#top-right').top < box('#desktop-titlebar').bottom) problems.push('title bar');
-      if (box('#search-stack').right > box('#studio [data-action=import]').left) problems.push('search');
-      if (box('.st-actions').bottom > box('.st-hero').bottom) problems.push('hero');
-      if (box('.st-dock').bottom > innerHeight+1) problems.push('dock');
-      if (document.querySelector('.st-main').scrollWidth > document.querySelector('.st-main').clientWidth) problems.push('overflow');
+      if (box('#search-box').right > box('#top-right').left) problems.push('search');
+      for(const el of document.querySelectorAll('#empty-home .home-grid .home-card')) {
+        const r = el.getBoundingClientRect();
+        if(r.right>innerWidth+1||r.left<0||r.height<100) problems.push('shortcuts');
+      }
+      if (document.querySelectorAll('#empty-home .home-grid .home-card').length !== 4) problems.push('card count');
+      const rail=document.querySelector('.home-insight-rail');
+      if(innerHeight>=720 && innerWidth>=1280 && rail.scrollHeight>rail.clientHeight+2) problems.push('clipped dock');
+      if(document.querySelector('#studio')||document.body.classList.contains('studio-open'))problems.push('replacement home');
+      if(box('#sy-orbit').height<70)problems.push('planet');
       return problems;
     });
-    assert.deepEqual(issues, [], 'Layout at ' + width + ': ' + issues);
+    assert.deepEqual(issues, [], 'Layout at ' + width);
   }
-  await click('language');
-  assert.equal(await page.locator('#studio h2').innerText(), 'Explore by mood');
-  await click('language');
-  await click('right');
-  assert.equal(await page.locator('.st-albums strong').first().innerText(), 'J-Pop');
-  await click('left');
-  await page.locator('.st-object').hover();
-  await page.waitForFunction(() => document.querySelector('.st-model').style.getPropertyValue('--yaw'));
-  await click('motion');
-  assert.equal(await page.locator('#studio.st-motion').count(), 0);
-  await click('motion');
-  await page.emulateMedia({reducedMotion:'reduce'});
-  await page.waitForSelector('#studio [data-action=motion]:disabled');
-  await page.emulateMedia({reducedMotion:'no-preference'});
-  await page.waitForSelector('#studio.st-motion');
-  await click('volume');
-  assert.equal(await page.evaluate(() => targetVolume), 0);
-  await click('volume');
-  await click('history');
-  await page.waitForSelector('#home-dashboard-modal:visible');
+  await page.locator('#sy-sky-toggle').click();
+  assert.equal(await page.locator('#sy-night.show-sky').count(),0);
+  await page.locator('#sy-sky-toggle').click();
+  await page.locator('#sy-night.show-world').waitFor({state:'attached'});
+  await page.evaluate(()=>document.body.classList.add('custom-background-override'));
+  await page.waitForSelector('#sy-night:not(.show-sky)',{state:'attached'});
+  await page.evaluate(()=>document.body.classList.remove('custom-background-override'));
+  await page.locator('.home-dashboard-tool').last().click();
+  await page.waitForSelector('#home-dashboard-modal.open');
   await page.keyboard.press('Escape');
-  await click('local');
-  await page.waitForSelector('#shinayuu-native-modal.show');
-  await page.keyboard.press('Escape');
-  await click('lists');
-  await page.waitForSelector('#playlist-panel.peek');
-  await page.mouse.move(800,420);
-  await page.waitForTimeout(480);
-  assert.equal(await page.evaluate(() => window.stageDraws), 0);
-  await click('classic');
-  await page.waitForFunction(() => window.stageDraws > 0);
-  await page.locator('#studio-restore').click();
-  await click('stage');
-  await page.waitForSelector('body:not(.studio-open)');
-  await page.keyboard.press('Home');
-  await page.waitForSelector('body.studio-open');
-  await page.locator('.st-albums button').first().click();
-  assert.equal(await page.locator('#search-input').inputValue(), 'Lofi chill beats');
+  await page.locator('#home-btn').click();
+  await page.waitForSelector('body:not(.empty-home-active)');
+  await page.locator('#home-btn').click();
+  await page.waitForSelector('body.empty-home-active');
+  await page.waitForTimeout(650);
+  await page.locator('#sy-orbit').click({force:true});
+  await page.waitForSelector('body:not(.empty-home-active)');
+  await page.evaluate(()=>{applyDiyMode(true,{save:false});toggleFxPanel(true);});
+  const tabs=page.locator('#fx-panel-tabs button[role=tab]');
+  assert.equal(await tabs.count(),6);
+  for(const tab of await tabs.all()){
+    await tab.click({timeout:4000});
+    assert.equal(await tab.getAttribute('aria-selected'),'true');
+  }
   assert.deepEqual(errors, []);
-  console.log('Studio 3D renderer checks passed');
+  console.log('Original Home, spatial layout, custom backgrounds, stage and six DIY tabs passed');
 }
 (async () => {
-  const browser = await chromium.launch({executablePath:process.env.CHROMIUM_PATH, args:['--enable-unsafe-swiftshader']});
+  const browser = await chromium.launch({executablePath:process.env.CHROMIUM_PATH,
+    args:process.env.TEST_WEBGL ? ['--enable-unsafe-swiftshader'] : ['--disable-webgl']});
   try { await check(await browser.newPage()); }
   finally { await browser.close(); }
 })().catch(error => { console.error(error); process.exitCode = 1; });

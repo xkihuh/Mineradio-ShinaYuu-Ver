@@ -1,14 +1,12 @@
-# ShinaYuu Music 2.2.3
+# ShinaYuu Music 2.2.4
 
-## Studio 3D
+## Spatial Home
 
-Studio 3D brings Daily Mix, mood searches, your library and playback controls together on the home screen. Select the Daily Mix artwork to open the track list. Choose **3D stage** to open the visualizer.
+Home now uses the original dashboard, playlist shelf and playback controls. The clock, daily quote, personal images and videos, listening stats, four shortcuts, and DIY settings work in the same space as the particle stage. Click an empty area to return to the stage. Select the Home icon to reopen the dashboard.
 
-- Turn off **3D motion** to keep the artwork still. Studio also respects the system setting for reduced motion.
-- Select **Classic home** to restore the previous layout. Use **Studio 3D** to switch back. The app remembers your choice.
-- The player skips rendering the stage while Studio covers it. Opening the stage restores rendering.
-
-This release also fixes queue selection, AutoMix transitions and manual lyric timing. See the [changelog](CHANGELOG.md) for details.
+- The planet button next to the quote controls switches the new space backdrop on or off. A custom background, MV or Wallpaper Engine takes precedence.
+- The ringed planet uses the existing Three.js renderer. Reduced motion stops the planet animation and card tilt. A static rendering is available when WebGL is unavailable.
+- Use **DIY** for the six settings tabs. Hover near the bottom edge or use the original player controls button on Home to open the transport.
 
 ## 2.2.2 video, Discord artwork and updater hotfix
 
@@ -66,18 +64,18 @@ npm run release:win
 Installer dự kiến:
 
 ```text
-ShinaYuu-Music-2.2.3-Setup.exe
+ShinaYuu-Music-2.2.4-Setup.exe
 ```
 
 ## Phiên bản
 
 ```text
-Package version : 2.2.3
-Display version : 2.2.3
-Build version   : 2.2.3.0
+Package version : 2.2.4
+Display version : 2.2.4
+Build version   : 2.2.4.0
 ```
 
-## Windows release 2.2.3
+## Windows release 2.2.4
 
 ### Full installer
 
@@ -88,15 +86,15 @@ npm run release:win:skip-tests
 ### Full installer + patch from the previous source
 
 ```powershell
-npm run release:win:patch -- "D:\ShinaYuu\Release-Base\ShinaYuu-Music-2.2.2-SOURCE.zip"
+npm run release:win:patch -- "D:\ShinaYuu\Release-Base\ShinaYuu-Music-2.2.3-SOURCE.zip"
 ```
 
-The installer is written to `dist\ShinaYuu-Music-2.2.3-Setup.exe`. Patch files are written to `dist\updates\` and use the `2.2.2-to-2.2.3` naming pattern.
+The installer is written to `dist\ShinaYuu-Music-2.2.4-Setup.exe`. Patch files are written to `dist\updates\` and use the `2.2.3-to-2.2.4` naming pattern.
 
 ### Patch only
 
 ```powershell
-npm run patch -- "D:\ShinaYuu\Release-Base\ShinaYuu-Music-2.2.2-SOURCE.zip"
+npm run patch -- "D:\ShinaYuu\Release-Base\ShinaYuu-Music-2.2.3-SOURCE.zip"
 ```
 
 ## Acknowledgments

@@ -356,10 +356,6 @@ function animate() {
     if (perfProbe && perfProbe.mark) perfProbe.mark('frame.total', splashFrameCostMs);
     return;
   }
-  // The Studio home is opaque. Keep playback analysis and desktop overlays alive
-  // but do not draw the covered stage. The next frame restores it on exit.
-  const stageCovered = document.body.classList.contains('studio-open');
-  if (stageCovered && !playing && !mainLoopPlaybackIsRunning() && !(fx && (fx.desktopLyrics || fx.wallpaperMode))) return;
   pointerParallax.x += (pointerTarget.x - pointerParallax.x) * 0.040;
   pointerParallax.y += (pointerTarget.y - pointerParallax.y) * 0.040;
 
@@ -631,8 +627,12 @@ function animate() {
   var skullPresetActive = fx && fx.preset === SKULL_PRESET_INDEX;
   var presetUsesStarRiverParticles = fx && (Number(fx.preset) === 5 || (typeof SONIC_PRESET_INDEX !== 'undefined' && Number(fx.preset) === SONIC_PRESET_INDEX));
   var presetStarRiverMuted = presetUsesStarRiverParticles && fx.backgroundStarRiver === false;
-  particles.visible = !skullPresetActive && !presetStarRiverMuted;
-  if (bloomParticles) bloomParticles.visible = !skullPresetActive && !presetStarRiverMuted && fx.bloom && fx.bloomStrength > 0.01;
+  // No album exists yet during the deferred starfield bootstrap. Avoid a
+  // full rectangular grid of placeholder particles behind the dashboard.
+  const placeholderCover = emptyHomeActive && !playing && currentIdx < 0 &&
+    !currentCoverSource && Number(fx.preset) === 0 && !startupVisualPreviewActive;
+  particles.visible = !placeholderCover && !skullPresetActive && !presetStarRiverMuted;
+  if (bloomParticles) bloomParticles.visible = particles.visible && fx.bloom && fx.bloomStrength > 0.01;
   if (floatGroup) floatGroup.visible = !skullPresetActive;
   if (backCoverGroup) backCoverGroup.visible = !skullPresetActive;
   var targetRotY = orbit.centerLocked ? 0 : (headParallax.active ? headParallax.x * 0.5 : 0) + gestureRotation.y;
@@ -684,7 +684,7 @@ function animate() {
   }
 
   var rendererPerfStart = performance.now();
-  if (!stageCovered) renderer.render(scene, camera);
+  renderer.render(scene, camera);
   if (perfProbe && perfProbe.markSince) perfProbe.markSince('renderer.render', rendererPerfStart);
   var frameCostMs = performance.now() - framePerfStart;
   if (typeof sampleAdaptiveFrameCost === 'function') {

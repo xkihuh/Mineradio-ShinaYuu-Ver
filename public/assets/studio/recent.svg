@@ -1,0 +1,32 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="110" height="110" viewBox="0 0 128 128" fill="none">
+ <defs>
+  <radialGradient id="shadow" cy="50%" r="50%"><stop offset="0%" stop-color="#c06e66" stop-opacity=".56"/><stop offset="100%" stop-color="#c06e66" stop-opacity="0"/></radialGradient>
+  <linearGradient id="edge" x2="100%" y2="100%"><stop offset="0%" stop-color="#ffd4bb"/><stop offset="20%" stop-color="#f9ab88"/><stop offset="40%" stop-color="#c46760"/><stop offset="60%" stop-color="#ffa395"/><stop offset="80%" stop-color="#ffdab2"/><stop offset="100%" stop-color="#bd6464"/></linearGradient>
+  <linearGradient id="rim" x2="100%" y2="100%"><stop offset="0%" stop-color="#fffdfa"/><stop offset="25%" stop-color="#ffd3b1"/><stop offset="50%" stop-color="#e78978"/><stop offset="75%" stop-color="#ffe6ce"/><stop offset="100%" stop-color="#ffc281"/></linearGradient>
+  <radialGradient id="face" cx="27%" cy="16%" r="89%"><stop offset="0%" stop-color="#fffbeb"/><stop offset="33%" stop-color="#fdd6b8"/><stop offset="67%" stop-color="#f89e83"/><stop offset="100%" stop-color="#cb646e"/></radialGradient>
+  <linearGradient id="inside" x2="100%" y2="100%"><stop offset="0%" stop-color="#a54b56"/><stop offset="50%" stop-color="#ee8a62"/><stop offset="100%" stop-color="#fff7c2"/></linearGradient>
+  <linearGradient id="needle" x2="0%" y2="100%"><stop offset="0%" stop-color="#a44155"/><stop offset="100%" stop-color="#77304b"/></linearGradient>
+  <linearGradient id="light" x2="0%" y2="100%"><stop offset="0%" stop-color="#fff7ed" stop-opacity=".8"/><stop offset="100%" stop-color="#fffefe" stop-opacity="0"/></linearGradient>
+  <linearGradient id="arrow" x2="0%" y2="100%"><stop offset="0%" stop-color="#ffe7a9"/><stop offset="33%" stop-color="#ffb161"/><stop offset="67%" stop-color="#f88e55"/><stop offset="100%" stop-color="#f76260"/></linearGradient>
+  <path id="spark" d="M0-9Q.6-1 7 0Q.7.7 0 9Q-.7.7-7 0Q-.6-1 0-9Z" fill="white"/>
+ </defs>
+ <ellipse cx="64" cy="112" rx="53" ry="10" fill="url(#shadow)"/>
+ <g transform="translate(66 61) rotate(19) scale(.94 1)">
+  <circle cx="7" cy="3" r="46" fill="url(#edge)" stroke="#ffb393" stroke-width="1.6"/>
+  <circle r="46" fill="url(#rim)" stroke="url(#rim)" stroke-width="2.8"/>
+  <circle r="40.5" fill="url(#face)" stroke="url(#inside)" stroke-width="2.5"/>
+  <path d="M-36 13A38 38 0 0 1 29-24Q-11-22-36 13Z" fill="url(#light)"/>
+  <g stroke="#ad5b54" stroke-linecap="round" stroke-width="3">
+   <path d="M0-35v4M35 0h-4M0 35v-4M-35 0h4"/>
+   <path d="M17-30l-1 2M30-17l-2 1M30 17l-2-1M17 30l-1-2M-17 30l1-2M-30 17l2-1M-30-17l2 1M-17-30l1 2" stroke-width="2" opacity=".75"/>
+  </g>
+  <path d="M0-22V0L18 8" stroke="#fff3c5" stroke-linecap="round" stroke-linejoin="round" stroke-width="8"/>
+  <path d="M0-22V0L18 8" stroke="url(#needle)" stroke-linecap="round" stroke-linejoin="round" stroke-width="6"/>
+  <circle r="5" fill="#ce5c4a" stroke="#fff3cb" stroke-width="2"/>
+  <path d="M-43-4A43 43 0 0 1 0-43" stroke="white" stroke-width="2" stroke-linecap="round"/>
+ </g>
+ <path id="back" d="M16 35Q18 32 20 36L24 44Q36 18 61 16L61 24Q42 26 34 48L44 46Q48 45 47 49L29 67Q27 69 24 65L12 42Q10 37 16 35Z" fill="#b45b58" transform="translate(0 3)"/>
+ <path d="M16 35Q18 32 20 36L24 44Q36 18 61 16L61 24Q42 26 34 48L44 46Q48 45 47 49L29 67Q27 69 24 65L12 42Q10 37 16 35Z" fill="url(#arrow)" stroke="#fff0d6" stroke-width="1.9"/>
+ <path d="M17 40L27 60M27 45Q38 21 58 19" stroke="#fff6d8" stroke-linecap="round" stroke-width="1.6"/>
+ <use href="#spark" transform="translate(89 20) scale(1.12)"/><use href="#spark" transform="translate(104 29) scale(0.53)"/><use href="#spark" transform="translate(40 95) scale(0.8)"/>
+</svg>
