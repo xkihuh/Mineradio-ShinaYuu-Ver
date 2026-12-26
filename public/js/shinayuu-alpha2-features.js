@@ -217,6 +217,7 @@
     } catch (error) { console.warn('[StageTextMode]', error); }
     finally { stageModeApplyBusy = false; }
     var root = byId('stage-text-mode-control'); if (root) root.classList.remove('open');
+    if (button) button.setAttribute('aria-expanded', 'false');
     // Stage text mode changes are intentionally silent. Track changes and
     // AutoMix re-apply this mode automatically; a toast here would announce
     // lyrics even while the user selected Title or Hide.

@@ -154,7 +154,7 @@
     }
     try {
       var startAt = context.currentTime + 0.035;
-      var durationSec = Math.max(0.75, Number(durationMs) / 1000);
+      var durationSec = Math.max(0.12, Number(durationMs) / 1000);
       audioParamHold(outgoingParam, startAt);
       audioParamHold(incomingParam, startAt);
       outgoingParam.setValueAtTime(outgoingCurve[0], startAt);
@@ -201,17 +201,23 @@
     state.failureCooldown[trackFailureKey(song)] = Date.now() + Math.max(15000, Number(durationMs) || 90000);
   }
 
+  function trackCoolingDown(song) {
+    return state.failureCooldown[trackFailureKey(song)] > Date.now();
+  }
+
   function nextIndex(index) {
     if (!Array.isArray(window.playQueue) || window.playQueue.length < 2 || window.playMode === 'single') return -1;
     index = isFinite(Number(index)) ? Math.round(Number(index)) : window.currentIdx;
     var total = window.playQueue.length;
-    for (var step = 1; step < total; step++) {
-      var candidate = (index + step + total) % total;
-      var song = window.playQueue[candidate];
-      if (!song || isPodcast(song)) continue;
-      if (state.failureCooldown[trackFailureKey(song)] > Date.now()) continue;
-      return candidate;
-    }
+    // Keep the same successor as the queue. If it cannot be preloaded,
+    // leave it to the normal ended handler instead of silently skipping it.
+    var immediate = (index + 1 + total) % total;
+    // A partial playlist may have more pages. nextTrack() owns hydration.
+    var hydration = window.queueHydrationState;
+    if (immediate === 0 && hydration && hydration.queueRef === window.playQueue
+        && (hydration.active || hydration.loading) && !hydration.error) return -1;
+    var immediateSong = window.playQueue[immediate];
+    if (immediateSong && !isPodcast(immediateSong)) return immediate;
     return -1;
   }
 
@@ -231,7 +237,7 @@
   }
 
   function isPodcast(song) {
-    try { return typeof window.isPodcastSong === 'function' && window.isPodcastSong(song); } catch (_) { return !!(song && song.type === 'podcast'); }
+    try { return typeof window.isPodcastSong === 'function' ? window.isPodcastSong(song) : !!(song && song.type === 'podcast'); } catch (_) { return !!(song && song.type === 'podcast'); }
   }
 
   function normalizeAlbumText(value) {
@@ -257,16 +263,25 @@
     return Math.max(0, Number(window.audio && window.audio.currentTime) || 0);
   }
 
-  function playbackDuration(song) {
-    try {
-      if (typeof window.getPlaybackDurationSeconds === 'function') {
-        var live = Number(window.getPlaybackDurationSeconds()) || 0;
+  function playbackDuration(song, media) {
+    // During precommit the transport clock still belongs to the outgoing
+    // song. Prefer the incoming deck's measured duration over its metadata.
+    var measured = toNumber(media && media.duration, 0);
+    if (measured > 0) return measured;
+    if (!song) return 0;
+    if (!media && song === currentSong() && typeof window.getPlaybackDurationSeconds === 'function') {
+      try {
+        var live = Number(window.getPlaybackDurationSeconds());
+        if (live === Infinity) return 0;
         if (live > 0) return live;
-      }
-    } catch (_) { }
-    var value = Number(song && (song.duration || song.durationSec || song.duration_ms || song.dt)) || 0;
-    if (value > 10000) value /= 1000;
-    return Math.max(0, value);
+      } catch (_) { }
+    }
+    var seconds = toNumber(song.durationSec, 0);
+    if (seconds > 0) return seconds;
+    var milliseconds = toNumber(song.durationMs || song.duration_ms || song.dt, 0);
+    if (milliseconds > 0) return milliseconds / 1000;
+    var value = toNumber(song.duration, 0);
+    return Math.max(0, value > 10000 ? value / 1000 : value);
   }
 
   function beatBpm(map) {
@@ -477,6 +492,7 @@
     options = options || {};
     var restoreOwner = options.owner || activeOutputOwner();
     var pendingExecution = state.activeExecutionPending;
+    state.generation++;
     state.executionSerial++;
     state.executionStartedAt = 0;
     state.executionTimeoutMs = EXECUTION_TIMEOUT_MS;
@@ -673,7 +689,7 @@
         try {
           window.shinayuuAutoMixCriticalUntil = performance.now() + 1050;
           document.body.classList.add('sy-automix-handoff', 'sy-automix-ui-precommitted');
-          var duration = playbackDuration(pending.toSong) || Number(media && media.duration) || 0;
+          var duration = playbackDuration(pending.toSong, media);
           if (typeof window.beginSmoothProgressHandoff === 'function') window.beginSmoothProgressHandoff(media || null, duration);
           if (typeof window.startPlaybackProgressTicker === 'function') window.startPlaybackProgressTicker();
 
@@ -732,8 +748,8 @@
         if (proxy) data = { proxyUrl: proxy, url: proxy };
       }
       if (!data || data.trial || (!data.url && !data.proxyUrl)) return null;
-      var local = providerKey(song) === 'local' || song.type === 'local' || song.localUrl;
-      var proxyUrl = local ? (data.proxyUrl || data.url) : (data.proxyUrl || ('/api/audio?url=' + encodeURIComponent(data.url)));
+      var proxyUrl = typeof window.playbackMediaUrlFromDescriptor === 'function'
+        ? window.playbackMediaUrlFromDescriptor(data) : (data.proxyUrl || data.url);
       var descriptor = { proxyUrl: proxyUrl, playbackData: data, expiresAt: Date.now() + 3.5 * 60 * 1000 };
       state.descriptorCache[key] = descriptor;
       return descriptor;
@@ -832,6 +848,21 @@
     }
   }
 
+  // Cue analysis can select an early chorus. Constrain automatic handoffs
+  // to the terminal window of the actual track duration. Manual mix stays immediate.
+  function safeMixTriggerAt(duration, proposedTrigger, fadeSec, warmupSec, gapless) {
+    if (!(duration > 0) || !isFinite(duration)) return Infinity;
+    var lead = gapless ? 0.9 : clamp((Number(fadeSec) || 0) + (Number(warmupSec) || 0), 0.65, 11.2);
+    lead = Math.min(lead, duration * 0.25);
+    var floor = duration - lead;
+    if (!(proposedTrigger >= 0) || !isFinite(proposedTrigger)) return floor;
+    return Math.max(floor, Math.min(proposedTrigger, duration - Math.min(0.4, lead)));
+  }
+
+  function spotifyReplacementTime(duration) {
+    return duration > 0 ? duration - Math.min(0.24, duration * 0.25) : Infinity;
+  }
+
   function pendingFromPlan(plan, fromSong, toSong, fromIndex, toIndex, descriptor, duration, token, fromMap, toMap) {
     var chosen = plan && plan.chosen || {};
     var recipe = chosen.recipeCandidate || {};
@@ -878,6 +909,12 @@
       bStart = 0;
       timelineExecution = null;
     }
+    // A second Spotify deck is unavailable. A direct replacement should
+    // wait until the final two scheduler ticks, even for an 8-second recipe.
+    var directReplace = fromSpotify && toSpotify;
+    var triggerAt = directReplace
+      ? spotifyReplacementTime(duration)
+      : safeMixTriggerAt(duration, fadeStartA - warmupSec, fadeSec, warmupSec, gapless);
     return {
       token: token,
       fromIndex: fromIndex,
@@ -891,7 +928,8 @@
       timelineExecution: timelineExecution,
       fadeSec: fadeSec,
       warmupSec: warmupSec,
-      triggerAt: Math.max(0, Math.min(fadeStartA - warmupSec, (duration || exitTime) - fadeSec - 0.45)),
+      triggerAt: triggerAt,
+      plannedDuration: duration,
       fadeStartA: fadeStartA,
       bStart: bStart,
       gapless: gapless,
@@ -953,7 +991,8 @@
       });
       try { incoming.currentTime = Math.max(0, pending.bStart || 0); } catch (_) { }
       prepareSecondaryAudioGraph(incoming);
-      if (!state.enabled || Number(window.trackSwitchToken) !== pending.token || Number(window.currentIdx) !== pending.fromIndex) {
+      if (!state.enabled || (state.pending !== pending && state.activeExecutionPending !== pending)
+          || Number(window.trackSwitchToken) !== pending.token || Number(window.currentIdx) !== pending.fromIndex) {
         stopPreparedAudio(incoming);
         return false;
       }
@@ -995,8 +1034,9 @@
     var toSong = window.playQueue[toIndex];
     if (!fromSong || !toSong || isPodcast(fromSong) || isPodcast(toSong)) return;
     var token = Number(window.trackSwitchToken);
-    var cooldownKey = songKey(fromSong) + '>' + songKey(toSong);
-    if (state.failureCooldown[cooldownKey] > Date.now()) return;
+    var cooldownKey = trackFailureKey(fromSong) + '>' + trackFailureKey(toSong);
+    if (state.failureCooldown[cooldownKey] > Date.now()
+        || trackCoolingDown(toSong)) return;
     state.preparing = true;
     setStatus('preparing');
     var generation = ++state.generation;
@@ -1009,12 +1049,13 @@
       ]);
       if (!state.enabled || generation !== state.generation || token !== Number(window.trackSwitchToken) || fromIndex !== Number(window.currentIdx)) return;
       var descriptor = await descriptorPromise;
+      if (generation !== state.generation || token !== Number(window.trackSwitchToken)) return;
       var spotifyPrepared = null;
       if (isSpotify(toSong) && typeof window.prepareSpotifyDirectForSong === 'function') {
         try {
           spotifyPrepared = await window.prepareSpotifyDirectForSong(toSong, {});
         } catch (spotifyPrepareError) {
-          markTrackFailure(toSong, 90000);
+          if (generation === state.generation && token === Number(window.trackSwitchToken)) markTrackFailure(toSong, 90000);
           throw spotifyPrepareError;
         }
       }
@@ -1051,12 +1092,13 @@
         setStatus(state.pending.gapless ? 'gapless' : 'fallback');
       }
     } catch (error) {
+      if (generation !== state.generation || token !== Number(window.trackSwitchToken)) return;
       console.warn('[CuefieldAutoMix] prepare failed:', error && (error.message || error));
       state.failureCooldown[cooldownKey] = Date.now() + 45000;
       state.pending = null;
       setStatus('error');
     } finally {
-      state.preparing = false;
+      if (generation === state.generation) state.preparing = false;
     }
   }
 
@@ -1177,7 +1219,7 @@
       // reset AutoMix and paused `incoming`, creating the audible stop after the
       // crossfade.  The album-gapless adoption path changes metadata/queue state
       // without interrupting the media clock that is already playing.
-      var incomingDuration = playbackDuration(pending.toSong) || Number(incoming.duration) || 0;
+      var incomingDuration = playbackDuration(pending.toSong, incoming);
       if (pending.uiPrecommitPromise) await pending.uiPrecommitPromise;
       else if (!pending.uiPrecommitted) await commitAutoMixUiHandoff(pending, incoming, executionSerial);
       if (executionSerial != null && !executionActive(executionSerial)) return false;
@@ -1321,7 +1363,12 @@
   }
 
   async function runAudibleDualDeckMix(pending, outgoing, incoming, userVolume, executionSerial) {
-    var durationMs = Math.max(7500, Number(pending.fadeSec || 8) * 1000);
+    // Keep the curve within the audible tail. Gapless recipes and very
+    // short tracks have substantially less than a full-length crossfade.
+    var remaining = playbackDuration(pending.fromSong, outgoing) - Number(outgoing.currentTime || 0);
+    var fadeSeconds = pending.gapless ? Math.min(.9, pending.fadeSec) : pending.fadeSec;
+    if (remaining > 0) fadeSeconds = Math.min(fadeSeconds, remaining);
+    var durationMs = Math.max(120, fadeSeconds * 1000);
     var ratio = clamp(Number(pending.tempoRatio) || 1, 0.94, 1.06);
     var graphCrossfade = schedulePreparedGraphCrossfade(incoming, userVolume, durationMs);
     try {
@@ -1546,7 +1593,7 @@
       incoming.currentTime = Math.max(0, Number(pending.bStart) || 0);
       await incoming.play();
       if (!await waitForSecondaryProgress(incoming, 2200)) throw new Error('AUTOMIX_SECONDARY_NOT_PROGRESSING');
-      var incomingDuration = playbackDuration(pending.toSong) || Number(incoming.duration) || 0;
+      var incomingDuration = playbackDuration(pending.toSong, incoming);
       if (!pending.uiPrecommitted) await commitAutoMixUiHandoff(pending, incoming, executionSerial);
       if (!executionActive(executionSerial)) return false;
       var fadeMs = pending.gapless ? 420 : Math.max(1050, Math.min(1800, Number(pending.fadeSec || 1.4) * 1000));
@@ -1761,6 +1808,18 @@
     }
     var pending = state.pending;
     if (!validatePendingQueue(pending)) return;
+    var knownDuration = playbackDuration(currentSong());
+    if (!(knownDuration > 0)) return;
+    if (!isFinite(knownDuration)) return;
+    var hardFloor = safeMixTriggerAt(knownDuration, pending.triggerAt, pending.fadeSec, pending.warmupSec, pending.gapless);
+    if (pending.fromSpotify && pending.toSpotify) {
+      hardFloor = spotifyReplacementTime(knownDuration);
+    } else if (knownDuration !== pending.plannedDuration) {
+      // A later duration correction invalidates the original cue window.
+      hardFloor = safeMixTriggerAt(knownDuration, 0, pending.fadeSec, pending.warmupSec, pending.gapless);
+    }
+    pending.triggerAt = hardFloor;
+    pending.plannedDuration = knownDuration;
     var remainingSec = Math.max(0, Math.ceil(pending.triggerAt - playbackTime()));
     if (remainingSec !== state.lastCountdownSec) {
       state.lastCountdownSec = remainingSec;

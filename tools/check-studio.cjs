@@ -77,6 +77,27 @@ async function check(page) {
     await tab.click({timeout:4000});
     assert.equal(await tab.getAttribute('aria-selected'),'true');
   }
+  // An overflow scrollport once clipped the menus to the bottom control row.
+  // Real clicks catch this even when the computed menu opacity is 1.
+  await page.setViewportSize({width:540,height:720});
+  await page.waitForSelector('body.ui-narrow');
+  await page.evaluate(() => {
+    toggleFxPanel(false);
+    playQueue = [{id:'clock-test',name:'Test',provider:'local',duration:120000}];
+    currentIdx = 0;
+    setHomeControlsLocked(false);
+    revealBottomControls(30000);
+  });
+  await page.locator('#lyrics-sync-btn').click();
+  await page.locator('[data-lyric-offset-step="0.1"]').click();
+  assert.equal(await page.locator('#lyric-progress-offset-value').innerText(), '+0.1s');
+  await page.locator('[data-lyric-offset-reset]').click();
+  assert.equal(await page.locator('#lyric-progress-offset-value').innerText(), '0.0s');
+  const lyricsButton = page.locator('#lyrics-toggle-btn');
+  await lyricsButton.click();
+  await page.locator('[data-stage-text-mode="title"]').click();
+  assert.equal(await lyricsButton.getAttribute('data-mode'), 'title');
+  assert.equal(await lyricsButton.getAttribute('aria-expanded'), 'false');
   assert.deepEqual(errors, []);
   console.log('Original Home, spatial layout, custom backgrounds, stage and six DIY tabs passed');
 }

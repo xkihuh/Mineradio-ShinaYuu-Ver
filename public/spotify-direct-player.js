@@ -973,6 +973,8 @@
 
   function clearSpotifyProgressPreview() {
     var drag = window.progressDragState;
+    // A previous SDK seek can finish while a new pointer owns the bar.
+    if (drag && drag.active && drag.pointerId != null) return;
     if (drag) {
       drag.active = false;
       drag.previewSec = null;

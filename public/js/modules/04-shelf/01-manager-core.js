@@ -394,6 +394,14 @@ function makeShelfManager() {
       console.warn('[ShelfCatalogAdapter]', error);
       nextItems = allItems && allItems.length ? allItems.slice() : [];
     }
+    // Empty accounts render a real placeholder. Repeated provider events
+    // must not destroy and recreate its canvas and GPU textures.
+    if (nextItems.length === 1 && nextItems[0].type === 'empty' && cards.length) {
+      var nextSig = sig(nextItems);
+      if (nextSig === lastSig && Array.isArray(allItems) && allItems.length === nextItems.length) {
+        return;
+      }
+    }
     disposeRenderedCards();
     if (connectorParticles) {
       if (connectorParticles.parent) connectorParticles.parent.remove(connectorParticles);
@@ -642,6 +650,7 @@ void main(){ vec4 t = texture2D(uDotTex, gl_PointCoord); if (t.a < 0.02) discard
         }).join('||')
       ].join('::');
     }
+    if (!items && !playQueue.length) items = currentItems();
     items = items || playQueue.map(function(song, idx){
       return { type:'queue', title: song.name, queueIndex: idx };
     });

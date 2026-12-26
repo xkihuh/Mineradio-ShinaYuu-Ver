@@ -203,7 +203,8 @@ if (typeof window !== 'undefined') {
 }
 
 function formatLyricTimingOffset(offset) {
-  offset = normalizeLyricTimingOffsetSeconds(offset);
+  // Each slider is limited to 15s. Their net correction can reach 30s.
+  offset = Math.round(Number(offset) * 10) / 10;
   if (!offset) return '0.0s';
   return (offset > 0 ? '+' : '-') + Math.abs(offset).toFixed(1) + 's';
 }
@@ -267,7 +268,9 @@ function closeLyricTimingPopover(force) {
 
 function setLyricRangeUiValue(id, value) {
   var input = document.getElementById(id);
-  if (input && document.activeElement !== input) input.value = String(value);
+  // A focused range can outlive its track. Leave a live drag untouched when
+  // it agrees with the model, but reset the thumb on a track change.
+  if (input && Number(input.value) !== value) input.value = String(value);
 }
 
 function updateLyricTimingOffsetUi(songOverride) {

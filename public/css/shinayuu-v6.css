@@ -560,8 +560,17 @@ body.desktop-shell.ui-narrow #controls .modes {
 }
 
 body.desktop-shell.ui-narrow #controls .actions { justify-content: flex-start; }
-body.desktop-shell.ui-narrow #controls .modes { overflow-x: auto; scrollbar-width: none; }
-body.desktop-shell.ui-narrow #controls .modes::-webkit-scrollbar { display: none; }
+/* On narrow screens the modes occupy their own row. A horizontal scrollport
+   here also clips the menus above the row and redirects clicks to the seek bar. */
+body.desktop-shell.ui-narrow #controls .modes { overflow: visible; }
+body.desktop-shell.ui-narrow:not(.immersive-mode) #controls .modes :is(.lyrics-toggle-btn, #volume-control) {
+  display: flex !important;
+}
+body.desktop-shell.ui-narrow #stage-text-mode-popover {
+  right: auto;
+  left: 50%;
+  translate: -25% 0;
+}
 
 body.desktop-shell.ui-short #bottom-bar,
 body.desktop-shell.ui-short #bottom-bar.stage-mode {

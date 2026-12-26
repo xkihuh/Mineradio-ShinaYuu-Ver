@@ -69,6 +69,16 @@ function shinayuuPlaybackDescriptorKey(song, quality) {
   return [provider, sourceType, String(id), String(quality || '')].join('|');
 }
 
+function playbackMediaUrlFromDescriptor(data) {
+  if (!data) return '';
+  // Keep the provider's stream token and headers. Only absolute remote
+  // streams without a proxy need the app's legacy audio proxy.
+  if (!data.proxyUrl && /^https?:\/\//i.test(data.url || '')) {
+    return '/api/audio?url=' + encodeURIComponent(data.url);
+  }
+  return String(data.proxyUrl || data.url || '').trim();
+}
+
 async function resolvePlaybackDescriptor(song, quality, options) {
   options = options || {};
   song = song || {};
@@ -718,7 +728,7 @@ async function scheduleAlbumGaplessPreloadForCurrent(token, reason) {
       || !albumGaplessQueueCanAdvance(currentIdx)
     ) return false;
     if (!data || (!data.url && !data.proxyUrl)) return false;
-    var proxyAudioUrl = data.proxyUrl || '/api/audio?url=' + encodeURIComponent(data.url);
+    var proxyAudioUrl = playbackMediaUrlFromDescriptor(data);
     var media = new Audio();
     media.crossOrigin = 'anonymous';
     media.preload = 'auto';
@@ -1213,7 +1223,7 @@ async function playQueueAt(idx, opts) {
         if (isYouTubePlayback && typeof applyYouTubePlaybackStatusEvidence === 'function') applyYouTubePlaybackStatusEvidence(data, song);
       }
       var retryPlaybackOpts = Object.assign({}, opts, { resumeAt: opts.resumeAt != null ? opts.resumeAt : restoreResumeAt });
-      if (!data || !data.url) {
+      if (!playbackMediaUrlFromDescriptor(data)) {
         var fallbackResult = await tryAutoPlaybackFallback(song, data, idx, token, retryPlaybackOpts);
         if (fallbackResult !== null) return fallbackResult === true;
         if (opts.startupAutoplay) {
@@ -1246,7 +1256,7 @@ async function playQueueAt(idx, opts) {
         document.getElementById('trial-banner').classList.add('show');
       }
       markPlayPhase('audio-element');
-      var proxyAudioUrl = opts.preloadedProxyAudioUrl || data.proxyUrl || '/api/audio?url=' + encodeURIComponent(data.url);
+      var proxyAudioUrl = opts.preloadedProxyAudioUrl || playbackMediaUrlFromDescriptor(data);
       if (albumGaplessHandoff) {
         audioFadeSerial++;
         clearAudioFadeTimers();

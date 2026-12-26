@@ -361,8 +361,8 @@ async function fetchBeatPrefetchAudioUrl(song) {
   if (!song || songProviderKey(song) !== 'youtube') return null;
   if (typeof resolveAlbumGaplessPlaybackData === 'function') {
     var resolved = await resolveAlbumGaplessPlaybackData(song);
-    if (!resolved || !resolved.url || resolved.trial) return null;
-    return '/api/audio?url=' + encodeURIComponent(resolved.url);
+    if (!resolved || !(resolved.proxyUrl || resolved.url) || resolved.trial) return null;
+    return playbackMediaUrlFromDescriptor(resolved);
   }
   var requestedQuality = normalizePlaybackQualityForProvider(getPlaybackQualityForSong(song), 'youtube');
   var runtimeQualityCap = playbackQualityCapValue(song, 'youtube');
@@ -370,8 +370,8 @@ async function fetchBeatPrefetchAudioUrl(song) {
   var data = await apiJson('/api/youtube-music/song/url?mid=' + encodeURIComponent(song.mid || song.songmid || song.id || '') +
     '&mediaMid=' + encodeURIComponent(song.mediaMid || song.media_mid || '') +
     '&quality=' + encodeURIComponent(requestedQuality), { timeoutMs: 15000 });
-  if (!data || !data.url || data.trial) return null;
-  return '/api/audio?url=' + encodeURIComponent(data.url);
+  if (!data || data.trial) return null;
+  return playbackMediaUrlFromDescriptor(data);
 }
 
 function scheduleQueueBeatPrefetch(fromIdx, delayMs, state) {

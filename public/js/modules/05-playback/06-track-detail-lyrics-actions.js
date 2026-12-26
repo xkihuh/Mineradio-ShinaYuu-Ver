@@ -974,6 +974,9 @@ function setCustomLyricStatus(text, tone) {
   el.classList.toggle('good', tone === 'good');
   el.classList.toggle('fail', tone === 'fail');
 }
+// Keep the editor attached to the track named in its header. AutoMix can
+// advance the queue while the user is still entering or deleting lyrics.
+var customLyricEditor = null;
 function openCustomLyricModal() {
   var song = currentLyricSong();
   if (!song) {
@@ -981,6 +984,7 @@ function openCustomLyricModal() {
     return;
   }
   if (immersiveMode) setImmersiveMode(false);
+  var editor = customLyricEditor = { key: songCustomLyricKey(song) };
   var entry = getCustomLyricEntry(song);
   var title = document.getElementById('custom-lyric-title');
   var sub = document.getElementById('custom-lyric-sub');
@@ -990,17 +994,19 @@ function openCustomLyricModal() {
   if (input) input.value = entry ? (entry.text || '') : '';
   setCustomLyricStatus(entry ? 'Đã đọc lời tùy chỉnh cục bộ' : 'Gợi ý: mốc [00:12.00] giúp đồng bộ chính xác hơn; văn bản thường sẽ được dàn tự động', entry ? 'good' : '');
   openGsapModal(document.getElementById('custom-lyric-modal'));
-  setTimeout(function () { if (input) input.focus(); }, 120);
+  setTimeout(function () { if (input && editor === customLyricEditor) input.focus(); }, 120);
 }
 function closeCustomLyricModal() {
+  customLyricEditor = null;
   closeGsapModal(document.getElementById('custom-lyric-modal'));
 }
 function saveCustomLyricForCurrent() {
-  var song = currentLyricSong();
-  var key = songCustomLyricKey(song);
+  var editor = customLyricEditor;
+  if (!editor) return;
+  var key = editor.key;
   var input = document.getElementById('custom-lyric-input');
   var text = input ? String(input.value || '').trim() : '';
-  if (!song || !key) {
+  if (!key) {
     setCustomLyricStatus('Hãy phát hoặc chọn một bài hát trước', 'fail');
     showToast('Hãy phát hoặc chọn một bài hát trước');
     return;
@@ -1018,15 +1024,20 @@ function saveCustomLyricForCurrent() {
   customLyricPrefs[key] = 'custom';
   var saved = saveCustomLyricMap();
   saveCustomLyricPrefs();
-  applyCustomLyricState(song, true);
-  setCustomLyricStatus(saved ? ('Đã lưu ' + lines.length + ' dòng và chuyển sang lời tùy chỉnh') : 'Đã áp dụng nhưng không đủ dung lượng lưu cục bộ', saved ? 'good' : 'fail');
-  showToast(saved ? 'Đã lưu lời tùy chỉnh' : 'Đã áp dụng lời tùy chỉnh');
-  setTimeout(function () { closeCustomLyricModal(); }, 520);
+  var current = currentLyricSong();
+  if (key === songCustomLyricKey(current)) applyCustomLyricState(current, true);
+  if (!saved) {
+    setCustomLyricStatus(window.appLanguage === 'en' ? 'Not enough storage to save lyrics.' : 'Không đủ dung lượng lưu lời bài hát.', 'fail');
+    return;
+  }
+  setCustomLyricStatus('Đã lưu lời tùy chỉnh', 'good');
+  showToast('Đã lưu lời tùy chỉnh');
+  setTimeout(function () { if (editor === customLyricEditor) closeCustomLyricModal(); }, 520);
 }
 function deleteCustomLyricForCurrent() {
-  var song = currentLyricSong();
-  var key = songCustomLyricKey(song);
-  if (!song || !key) {
+  if (!customLyricEditor) return;
+  var key = customLyricEditor.key;
+  if (!key) {
     setCustomLyricStatus('Hãy phát hoặc chọn một bài hát trước', 'fail');
     return;
   }
@@ -1038,7 +1049,7 @@ function deleteCustomLyricForCurrent() {
   delete customLyricPrefs[key];
   saveCustomLyricMap();
   saveCustomLyricPrefs();
-  applyOriginalLyricsState();
+  if (key === songCustomLyricKey(currentLyricSong())) applyOriginalLyricsState();
   var input = document.getElementById('custom-lyric-input');
   if (input) input.value = '';
   setCustomLyricStatus('Đã xóa và khôi phục lyrics gốc', 'good');

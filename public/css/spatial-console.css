@@ -417,3 +417,7 @@
   #fx-panel .preset-card:hover { transform: none }
   #fx-panel .preset-card:hover::before { scale: none; translate: none }
 }
+
+#fx-panel #shinayuu-mv-mark {cursor:pointer;color:#dbe6ff}
+#fx-panel #shinayuu-mv-mark[aria-pressed=true] {background:#bfd1ff;color:#111935}
+#fx-panel #shinayuu-mv-row .fx-color-row-label small {display:block;max-height:none;line-height:1.45}

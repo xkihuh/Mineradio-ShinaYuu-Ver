@@ -535,6 +535,16 @@ async function findControlSourceMatchResult(song, provider) {
   var bestIssue = 'no_source';
   for (var i = 0; i < list.length; i++) {
     var candidate = list[i];
+    // A video title often includes the credited artist and an official
+    // video suffix. Keep remix, live, edit and cover markers significant.
+    if (provider === 'youtube-video' && candidate) {
+      var videoTitle = String(candidate.name || candidate.title || '')
+        .replace(/\s*[(\[]?\s*(?:official\s+)?(?:music\s+video|mv|official\s+video)\s*[)\]]?\s*$/i, '').trim();
+      var split = videoTitle.split(/\s+[-–—]\s+/);
+      var artist = String(candidate.artist || '').replace(/\s*-\s*Topic$/i,'').trim();
+      if (split.length > 1 && simpleSearchNorm(split[0]) === simpleSearchNorm(artist)) videoTitle = split.slice(1).join(' - ');
+      candidate = Object.assign({}, candidate, { name: videoTitle, artist: artist });
+    }
     var issue = sourceCandidateRejectReason(song, candidate, provider);
     if (issue) {
       if (bestIssue === 'no_source' || issue === 'blocked_artist' || issue === 'artist_extra' || issue === 'artist_mismatch') bestIssue = issue;
@@ -595,18 +605,29 @@ function toggleControlSourceSwitcher(e) {
   controlSourceSwitcherState.anchor = anchor;
   controlSourceSwitcherState.requestId++;
   controlSourceSwitcherState.matches = {};
+  controlSourceSwitcherState.matches = {};
   renderControlSourceSwitcher({ [songProviderKey(song)]: { song: song, issue: '' } });
   controlSourcePositionSwitcher(anchor);
   el.classList.add('show');
   loadControlSourceMatches(song, controlSourceSwitcherState.requestId);
 }
 async function switchCurrentSongSource(provider) {
-  provider = normalizePlaybackProvider(provider);
+  // Audio quality groups both YouTube surfaces together. The source
+  // switcher must keep the video ID and sourceType distinct.
+  if (provider !== 'youtube-video') provider = normalizePlaybackProvider(provider);
   var song = currentControlSong();
   if (!song) return;
   var currentProvider = songProviderKey(song);
   var previousSong = cloneSong(song);
+  var startIndex = currentIdx;
+  var selected;
+  function showSelectedVideo() {
+    if (provider === 'youtube-video' && window.ShinaYuuV2 && window.ShinaYuuV2.setMvEnabled) {
+      window.ShinaYuuV2.setMvEnabled(true);
+    }
+  }
   if (provider === currentProvider) {
+    showSelectedVideo();
     closeControlSourceSwitcher();
     return;
   }
@@ -623,7 +644,8 @@ async function switchCurrentSongSource(provider) {
       issue = lookup && lookup.issue ? lookup.issue : issue;
       if (controlSourceSwitcherState.matches) controlSourceSwitcherState.matches[provider] = lookup || { song: null, issue: issue || 'no_source' };
     }
-    if (requestId !== controlSourceSwitcherState.requestId) return;
+    if (requestId !== controlSourceSwitcherState.requestId || !controlSourceSwitcherState.open
+        || currentIdx !== startIndex || currentControlSong() !== song) return;
     if (!match) {
       showSourceFallbackNotice('Không tìm thấy nguồn có thể chuyển', controlSourceProviderTitle(provider) + ' chưa có bản trùng tên và nghệ sĩ.');
       showSourceFallbackNotice('Nguồn này không có bản phát phù hợp', controlSourceProviderTitle(provider) + ': ' + controlSourceIssueLabel(issue));
@@ -631,21 +653,28 @@ async function switchCurrentSongSource(provider) {
       renderControlSourceSwitcher(controlSourceSwitcherState.matches || {});
       return;
     }
+    if (provider === 'youtube-video') {
+      match = Object.assign({}, match, { provider: provider, source: provider, sourceType: 'video', youtubeSourceType: 'video' });
+    }
+    var resume = currentResumeSeconds(0);
     match.manualSourceSwitchFrom = currentProvider;
     match.manualSourceSwitchAt = Date.now();
-    playQueue[currentIdx] = hydrateCustomCover(match);
+    selected = playQueue[currentIdx] = hydrateCustomCover(match);
     closeControlSourceSwitcher();
     safeRenderQueuePanel('manual-source-switch', { scrollCurrent: miniQueueOpen });
     updateControlTrackInfo(playQueue[currentIdx]);
     showSourceFallbackNotice('Đang chuyển nguồn nhạc', (song.name || 'Bài hiện tại') + ' -> ' + controlSourceProviderTitle(provider));
-    await playQueueAt(currentIdx, userPlaybackSelectionOptions({
-      resumeAt: currentResumeSeconds(0),
+    var started = await playQueueAt(currentIdx, userPlaybackSelectionOptions({
+      resumeAt: resume,
       preserveHomeState: true,
       sourceSwitch: true
     }));
+    if (currentIdx !== startIndex || requestId !== controlSourceSwitcherState.requestId) return;
+    if (started === false) throw new Error('SOURCE_SWITCH_FAILED');
+    if (songProviderKey(currentControlSong()) === 'youtube-video') showSelectedVideo();
   } catch (err) {
     console.warn('[SourceSwitch]', provider, err);
-    if (currentIdx >= 0 && currentIdx < playQueue.length) {
+    if (selected && currentIdx === startIndex && playQueue[startIndex] === selected) {
       playQueue[currentIdx] = hydrateCustomCover(previousSong);
       safeRenderQueuePanel('manual-source-switch-restore', { scrollCurrent: miniQueueOpen });
       updateControlTrackInfo(playQueue[currentIdx]);

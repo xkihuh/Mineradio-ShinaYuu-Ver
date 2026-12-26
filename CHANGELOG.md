@@ -4,6 +4,9 @@
 
 - Restores the original Home and stage interactions and refreshes the player, queue, search, dialogs and six DIY tabs.
 - Introduces a ringed planet in the existing Three.js scene with a static fallback and a persistent switch. Personal backgrounds retain priority.
+- Fixes the YouTube Video source switch and MV toggle. Video follows playback, retries once in compatibility mode and reports failures.
+- Fixes seek cancellation and stale Spotify progress. AutoMix keeps queue order and uses the live end time.
+- Keeps manual lyric edits attached to the original track across transitions. Fixes narrow timing controls and cache buttons.
 
 ## 2.2.3 — Studio 3D
 
@@ -82,6 +85,9 @@
 
 - Restores the original Home and stage interactions and refreshes the player, queue, search, dialogs and six DIY tabs.
 - Introduces a ringed planet in the existing Three.js scene with a static fallback and a persistent switch. Personal backgrounds retain priority.
+- Fixes the YouTube Video source switch and MV toggle. Video follows playback, retries once in compatibility mode and reports failures.
+- Fixes seek cancellation and stale Spotify progress. AutoMix keeps queue order and uses the live end time.
+- Keeps manual lyric edits attached to the original track across transitions. Fixes narrow timing controls and cache buttons.
 
 ## 2.1.1
 
@@ -140,6 +146,9 @@
 
 - Restores the original Home and stage interactions and refreshes the player, queue, search, dialogs and six DIY tabs.
 - Introduces a ringed planet in the existing Three.js scene with a static fallback and a persistent switch. Personal backgrounds retain priority.
+- Fixes the YouTube Video source switch and MV toggle. Video follows playback, retries once in compatibility mode and reports failures.
+- Fixes seek cancellation and stale Spotify progress. AutoMix keeps queue order and uses the live end time.
+- Keeps manual lyric edits attached to the original track across transitions. Fixes narrow timing controls and cache buttons.
 
 ## 2.0.8
 

@@ -18614,8 +18614,8 @@ async function fetchBeatPrefetchAudioUrl(song) {
   if (!song || songProviderKey(song) !== 'youtube') return null;
   if (typeof resolveAlbumGaplessPlaybackData === 'function') {
     var resolved = await resolveAlbumGaplessPlaybackData(song);
-    if (!resolved || !resolved.url || resolved.trial) return null;
-    return '/api/audio?url=' + encodeURIComponent(resolved.url);
+    if (!resolved || !(resolved.proxyUrl || resolved.url) || resolved.trial) return null;
+    return playbackMediaUrlFromDescriptor(resolved);
   }
   var requestedQuality = normalizePlaybackQualityForProvider(getPlaybackQualityForSong(song), 'youtube');
   var runtimeQualityCap = playbackQualityCapValue(song, 'youtube');
@@ -18623,8 +18623,8 @@ async function fetchBeatPrefetchAudioUrl(song) {
   var data = await apiJson('/api/youtube-music/song/url?mid=' + encodeURIComponent(song.mid || song.songmid || song.id || '') +
     '&mediaMid=' + encodeURIComponent(song.mediaMid || song.media_mid || '') +
     '&quality=' + encodeURIComponent(requestedQuality), { timeoutMs: 15000 });
-  if (!data || !data.url || data.trial) return null;
-  return '/api/audio?url=' + encodeURIComponent(data.url);
+  if (!data || data.trial) return null;
+  return playbackMediaUrlFromDescriptor(data);
 }
 
 function scheduleQueueBeatPrefetch(fromIdx, delayMs, state) {
@@ -22515,6 +22515,14 @@ function makeShelfManager() {
       console.warn('[ShelfCatalogAdapter]', error);
       nextItems = allItems && allItems.length ? allItems.slice() : [];
     }
+    // Empty accounts render a real placeholder. Repeated provider events
+    // must not destroy and recreate its canvas and GPU textures.
+    if (nextItems.length === 1 && nextItems[0].type === 'empty' && cards.length) {
+      var nextSig = sig(nextItems);
+      if (nextSig === lastSig && Array.isArray(allItems) && allItems.length === nextItems.length) {
+        return;
+      }
+    }
     disposeRenderedCards();
     if (connectorParticles) {
       if (connectorParticles.parent) connectorParticles.parent.remove(connectorParticles);
@@ -22763,6 +22771,7 @@ void main(){ vec4 t = texture2D(uDotTex, gl_PointCoord); if (t.a < 0.02) discard
         }).join('||')
       ].join('::');
     }
+    if (!items && !playQueue.length) items = currentItems();
     items = items || playQueue.map(function(song, idx){
       return { type:'queue', title: song.name, queueIndex: idx };
     });
@@ -29694,6 +29703,9 @@ function setCustomLyricStatus(text, tone) {
   el.classList.toggle('good', tone === 'good');
   el.classList.toggle('fail', tone === 'fail');
 }
+// Keep the editor attached to the track named in its header. AutoMix can
+// advance the queue while the user is still entering or deleting lyrics.
+var customLyricEditor = null;
 function openCustomLyricModal() {
   var song = currentLyricSong();
   if (!song) {
@@ -29701,6 +29713,7 @@ function openCustomLyricModal() {
     return;
   }
   if (immersiveMode) setImmersiveMode(false);
+  var editor = customLyricEditor = { key: songCustomLyricKey(song) };
   var entry = getCustomLyricEntry(song);
   var title = document.getElementById('custom-lyric-title');
   var sub = document.getElementById('custom-lyric-sub');
@@ -29710,17 +29723,19 @@ function openCustomLyricModal() {
   if (input) input.value = entry ? (entry.text || '') : '';
   setCustomLyricStatus(entry ? 'Đã đọc lời tùy chỉnh cục bộ' : 'Gợi ý: mốc [00:12.00] giúp đồng bộ chính xác hơn; văn bản thường sẽ được dàn tự động', entry ? 'good' : '');
   openGsapModal(document.getElementById('custom-lyric-modal'));
-  setTimeout(function () { if (input) input.focus(); }, 120);
+  setTimeout(function () { if (input && editor === customLyricEditor) input.focus(); }, 120);
 }
 function closeCustomLyricModal() {
+  customLyricEditor = null;
   closeGsapModal(document.getElementById('custom-lyric-modal'));
 }
 function saveCustomLyricForCurrent() {
-  var song = currentLyricSong();
-  var key = songCustomLyricKey(song);
+  var editor = customLyricEditor;
+  if (!editor) return;
+  var key = editor.key;
   var input = document.getElementById('custom-lyric-input');
   var text = input ? String(input.value || '').trim() : '';
-  if (!song || !key) {
+  if (!key) {
     setCustomLyricStatus('Hãy phát hoặc chọn một bài hát trước', 'fail');
     showToast('Hãy phát hoặc chọn một bài hát trước');
     return;
@@ -29738,15 +29753,20 @@ function saveCustomLyricForCurrent() {
   customLyricPrefs[key] = 'custom';
   var saved = saveCustomLyricMap();
   saveCustomLyricPrefs();
-  applyCustomLyricState(song, true);
-  setCustomLyricStatus(saved ? ('Đã lưu ' + lines.length + ' dòng và chuyển sang lời tùy chỉnh') : 'Đã áp dụng nhưng không đủ dung lượng lưu cục bộ', saved ? 'good' : 'fail');
-  showToast(saved ? 'Đã lưu lời tùy chỉnh' : 'Đã áp dụng lời tùy chỉnh');
-  setTimeout(function () { closeCustomLyricModal(); }, 520);
+  var current = currentLyricSong();
+  if (key === songCustomLyricKey(current)) applyCustomLyricState(current, true);
+  if (!saved) {
+    setCustomLyricStatus(window.appLanguage === 'en' ? 'Not enough storage to save lyrics.' : 'Không đủ dung lượng lưu lời bài hát.', 'fail');
+    return;
+  }
+  setCustomLyricStatus('Đã lưu lời tùy chỉnh', 'good');
+  showToast('Đã lưu lời tùy chỉnh');
+  setTimeout(function () { if (editor === customLyricEditor) closeCustomLyricModal(); }, 520);
 }
 function deleteCustomLyricForCurrent() {
-  var song = currentLyricSong();
-  var key = songCustomLyricKey(song);
-  if (!song || !key) {
+  if (!customLyricEditor) return;
+  var key = customLyricEditor.key;
+  if (!key) {
     setCustomLyricStatus('Hãy phát hoặc chọn một bài hát trước', 'fail');
     return;
   }
@@ -29758,7 +29778,7 @@ function deleteCustomLyricForCurrent() {
   delete customLyricPrefs[key];
   saveCustomLyricMap();
   saveCustomLyricPrefs();
-  applyOriginalLyricsState();
+  if (key === songCustomLyricKey(currentLyricSong())) applyOriginalLyricsState();
   var input = document.getElementById('custom-lyric-input');
   if (input) input.value = '';
   setCustomLyricStatus('Đã xóa và khôi phục lyrics gốc', 'good');
@@ -30683,6 +30703,16 @@ async function findControlSourceMatchResult(song, provider) {
   var bestIssue = 'no_source';
   for (var i = 0; i < list.length; i++) {
     var candidate = list[i];
+    // A video title often includes the credited artist and an official
+    // video suffix. Keep remix, live, edit and cover markers significant.
+    if (provider === 'youtube-video' && candidate) {
+      var videoTitle = String(candidate.name || candidate.title || '')
+        .replace(/\s*[(\[]?\s*(?:official\s+)?(?:music\s+video|mv|official\s+video)\s*[)\]]?\s*$/i, '').trim();
+      var split = videoTitle.split(/\s+[-–—]\s+/);
+      var artist = String(candidate.artist || '').replace(/\s*-\s*Topic$/i,'').trim();
+      if (split.length > 1 && simpleSearchNorm(split[0]) === simpleSearchNorm(artist)) videoTitle = split.slice(1).join(' - ');
+      candidate = Object.assign({}, candidate, { name: videoTitle, artist: artist });
+    }
     var issue = sourceCandidateRejectReason(song, candidate, provider);
     if (issue) {
       if (bestIssue === 'no_source' || issue === 'blocked_artist' || issue === 'artist_extra' || issue === 'artist_mismatch') bestIssue = issue;
@@ -30743,18 +30773,29 @@ function toggleControlSourceSwitcher(e) {
   controlSourceSwitcherState.anchor = anchor;
   controlSourceSwitcherState.requestId++;
   controlSourceSwitcherState.matches = {};
+  controlSourceSwitcherState.matches = {};
   renderControlSourceSwitcher({ [songProviderKey(song)]: { song: song, issue: '' } });
   controlSourcePositionSwitcher(anchor);
   el.classList.add('show');
   loadControlSourceMatches(song, controlSourceSwitcherState.requestId);
 }
 async function switchCurrentSongSource(provider) {
-  provider = normalizePlaybackProvider(provider);
+  // Audio quality groups both YouTube surfaces together. The source
+  // switcher must keep the video ID and sourceType distinct.
+  if (provider !== 'youtube-video') provider = normalizePlaybackProvider(provider);
   var song = currentControlSong();
   if (!song) return;
   var currentProvider = songProviderKey(song);
   var previousSong = cloneSong(song);
+  var startIndex = currentIdx;
+  var selected;
+  function showSelectedVideo() {
+    if (provider === 'youtube-video' && window.ShinaYuuV2 && window.ShinaYuuV2.setMvEnabled) {
+      window.ShinaYuuV2.setMvEnabled(true);
+    }
+  }
   if (provider === currentProvider) {
+    showSelectedVideo();
     closeControlSourceSwitcher();
     return;
   }
@@ -30771,7 +30812,8 @@ async function switchCurrentSongSource(provider) {
       issue = lookup && lookup.issue ? lookup.issue : issue;
       if (controlSourceSwitcherState.matches) controlSourceSwitcherState.matches[provider] = lookup || { song: null, issue: issue || 'no_source' };
     }
-    if (requestId !== controlSourceSwitcherState.requestId) return;
+    if (requestId !== controlSourceSwitcherState.requestId || !controlSourceSwitcherState.open
+        || currentIdx !== startIndex || currentControlSong() !== song) return;
     if (!match) {
       showSourceFallbackNotice('Không tìm thấy nguồn có thể chuyển', controlSourceProviderTitle(provider) + ' chưa có bản trùng tên và nghệ sĩ.');
       showSourceFallbackNotice('Nguồn này không có bản phát phù hợp', controlSourceProviderTitle(provider) + ': ' + controlSourceIssueLabel(issue));
@@ -30779,21 +30821,28 @@ async function switchCurrentSongSource(provider) {
       renderControlSourceSwitcher(controlSourceSwitcherState.matches || {});
       return;
     }
+    if (provider === 'youtube-video') {
+      match = Object.assign({}, match, { provider: provider, source: provider, sourceType: 'video', youtubeSourceType: 'video' });
+    }
+    var resume = currentResumeSeconds(0);
     match.manualSourceSwitchFrom = currentProvider;
     match.manualSourceSwitchAt = Date.now();
-    playQueue[currentIdx] = hydrateCustomCover(match);
+    selected = playQueue[currentIdx] = hydrateCustomCover(match);
     closeControlSourceSwitcher();
     safeRenderQueuePanel('manual-source-switch', { scrollCurrent: miniQueueOpen });
     updateControlTrackInfo(playQueue[currentIdx]);
     showSourceFallbackNotice('Đang chuyển nguồn nhạc', (song.name || 'Bài hiện tại') + ' -> ' + controlSourceProviderTitle(provider));
-    await playQueueAt(currentIdx, userPlaybackSelectionOptions({
-      resumeAt: currentResumeSeconds(0),
+    var started = await playQueueAt(currentIdx, userPlaybackSelectionOptions({
+      resumeAt: resume,
       preserveHomeState: true,
       sourceSwitch: true
     }));
+    if (currentIdx !== startIndex || requestId !== controlSourceSwitcherState.requestId) return;
+    if (started === false) throw new Error('SOURCE_SWITCH_FAILED');
+    if (songProviderKey(currentControlSong()) === 'youtube-video') showSelectedVideo();
   } catch (err) {
     console.warn('[SourceSwitch]', provider, err);
-    if (currentIdx >= 0 && currentIdx < playQueue.length) {
+    if (selected && currentIdx === startIndex && playQueue[startIndex] === selected) {
       playQueue[currentIdx] = hydrateCustomCover(previousSong);
       safeRenderQueuePanel('manual-source-switch-restore', { scrollCurrent: miniQueueOpen });
       updateControlTrackInfo(playQueue[currentIdx]);
@@ -32327,14 +32376,26 @@ function readLastPlaybackSnapshot() {
     return null;
   }
 }
+function currentSpotifySnapshotState() {
+  var state = window.spotifyDirectState;
+  var active = !!(window.activePlaybackTransport === 'spotify' && state && state.active);
+  return {
+    active: active,
+    playing: active && !!state.isPlaying,
+    positionSec: active ? getPlaybackCurrentSeconds() : 0
+  };
+}
 function saveLastPlaybackSnapshot(force, reason) {
   var now = Date.now();
   if (!force && now - lastPlaybackSnapshotSavedAt < 2500) return;
   var song = currentCoverSong();
   if (!song) return;
-  if (!audio && restoredLastPlaybackSnapshot && restoredLastPlaybackSnapshot.current && queueItemKey(song) === queueItemKey(restoredLastPlaybackSnapshot.current)) return;
+  // Never persist the outgoing HTML clock while Spotify is taking ownership.
+  if (window.activePlaybackTransport === 'spotify-pending') return;
+  var spotifySnapshot = currentSpotifySnapshotState();
+  if (!audio && !spotifySnapshot.active && restoredLastPlaybackSnapshot && restoredLastPlaybackSnapshot.current && queueItemKey(song) === queueItemKey(restoredLastPlaybackSnapshot.current)) return;
   var durationSec = getPlaybackDurationSeconds();
-  var currentSec = getPlaybackCurrentSeconds();
+  var currentSec = spotifySnapshot.active ? spotifySnapshot.positionSec : getPlaybackCurrentSeconds();
   if (durationSec > 0 && currentSec > durationSec) currentSec = durationSec;
   var queue = Array.isArray(playQueue) ? playQueue.slice(0, 120).map(playbackRestoreSongSnapshot).filter(function (item) { return item && (item.id || item.mid || item.localKey || item.name); }) : [];
   var payload = {
@@ -32344,7 +32405,7 @@ function saveLastPlaybackSnapshot(force, reason) {
     currentIdx: currentIdx,
     currentTime: Math.max(0, Number(currentSec) || 0),
     duration: Math.max(0, Number(durationSec) || playbackDurationFromSong(song) || 0),
-    playing: !!(audio && !audio.paused && !audio.ended),
+    playing: spotifySnapshot.active ? spotifySnapshot.playing : !!(audio && !audio.paused && !audio.ended),
     current: playbackRestoreSongSnapshot(song),
     queue: queue
   };
@@ -33865,6 +33926,16 @@ function shinayuuPlaybackDescriptorKey(song, quality) {
   return [provider, sourceType, String(id), String(quality || '')].join('|');
 }
 
+function playbackMediaUrlFromDescriptor(data) {
+  if (!data) return '';
+  // Keep the provider's stream token and headers. Only absolute remote
+  // streams without a proxy need the app's legacy audio proxy.
+  if (!data.proxyUrl && /^https?:\/\//i.test(data.url || '')) {
+    return '/api/audio?url=' + encodeURIComponent(data.url);
+  }
+  return String(data.proxyUrl || data.url || '').trim();
+}
+
 async function resolvePlaybackDescriptor(song, quality, options) {
   options = options || {};
   song = song || {};
@@ -34514,7 +34585,7 @@ async function scheduleAlbumGaplessPreloadForCurrent(token, reason) {
       || !albumGaplessQueueCanAdvance(currentIdx)
     ) return false;
     if (!data || (!data.url && !data.proxyUrl)) return false;
-    var proxyAudioUrl = data.proxyUrl || '/api/audio?url=' + encodeURIComponent(data.url);
+    var proxyAudioUrl = playbackMediaUrlFromDescriptor(data);
     var media = new Audio();
     media.crossOrigin = 'anonymous';
     media.preload = 'auto';
@@ -35009,7 +35080,7 @@ async function playQueueAt(idx, opts) {
         if (isYouTubePlayback && typeof applyYouTubePlaybackStatusEvidence === 'function') applyYouTubePlaybackStatusEvidence(data, song);
       }
       var retryPlaybackOpts = Object.assign({}, opts, { resumeAt: opts.resumeAt != null ? opts.resumeAt : restoreResumeAt });
-      if (!data || !data.url) {
+      if (!playbackMediaUrlFromDescriptor(data)) {
         var fallbackResult = await tryAutoPlaybackFallback(song, data, idx, token, retryPlaybackOpts);
         if (fallbackResult !== null) return fallbackResult === true;
         if (opts.startupAutoplay) {
@@ -35042,7 +35113,7 @@ async function playQueueAt(idx, opts) {
         document.getElementById('trial-banner').classList.add('show');
       }
       markPlayPhase('audio-element');
-      var proxyAudioUrl = opts.preloadedProxyAudioUrl || data.proxyUrl || '/api/audio?url=' + encodeURIComponent(data.url);
+      var proxyAudioUrl = opts.preloadedProxyAudioUrl || playbackMediaUrlFromDescriptor(data);
       if (albumGaplessHandoff) {
         audioFadeSerial++;
         clearAudioFadeTimers();
@@ -37427,7 +37498,7 @@ function clearPlayerControlFocusState(reason) {
     }
     try {
       var startAt = context.currentTime + 0.035;
-      var durationSec = Math.max(0.75, Number(durationMs) / 1000);
+      var durationSec = Math.max(0.12, Number(durationMs) / 1000);
       audioParamHold(outgoingParam, startAt);
       audioParamHold(incomingParam, startAt);
       outgoingParam.setValueAtTime(outgoingCurve[0], startAt);
@@ -37474,17 +37545,23 @@ function clearPlayerControlFocusState(reason) {
     state.failureCooldown[trackFailureKey(song)] = Date.now() + Math.max(15000, Number(durationMs) || 90000);
   }
 
+  function trackCoolingDown(song) {
+    return state.failureCooldown[trackFailureKey(song)] > Date.now();
+  }
+
   function nextIndex(index) {
     if (!Array.isArray(window.playQueue) || window.playQueue.length < 2 || window.playMode === 'single') return -1;
     index = isFinite(Number(index)) ? Math.round(Number(index)) : window.currentIdx;
     var total = window.playQueue.length;
-    for (var step = 1; step < total; step++) {
-      var candidate = (index + step + total) % total;
-      var song = window.playQueue[candidate];
-      if (!song || isPodcast(song)) continue;
-      if (state.failureCooldown[trackFailureKey(song)] > Date.now()) continue;
-      return candidate;
-    }
+    // Keep the same successor as the queue. If it cannot be preloaded,
+    // leave it to the normal ended handler instead of silently skipping it.
+    var immediate = (index + 1 + total) % total;
+    // A partial playlist may have more pages. nextTrack() owns hydration.
+    var hydration = window.queueHydrationState;
+    if (immediate === 0 && hydration && hydration.queueRef === window.playQueue
+        && (hydration.active || hydration.loading) && !hydration.error) return -1;
+    var immediateSong = window.playQueue[immediate];
+    if (immediateSong && !isPodcast(immediateSong)) return immediate;
     return -1;
   }
 
@@ -37504,7 +37581,7 @@ function clearPlayerControlFocusState(reason) {
   }
 
   function isPodcast(song) {
-    try { return typeof window.isPodcastSong === 'function' && window.isPodcastSong(song); } catch (_) { return !!(song && song.type === 'podcast'); }
+    try { return typeof window.isPodcastSong === 'function' ? window.isPodcastSong(song) : !!(song && song.type === 'podcast'); } catch (_) { return !!(song && song.type === 'podcast'); }
   }
 
   function normalizeAlbumText(value) {
@@ -37530,16 +37607,25 @@ function clearPlayerControlFocusState(reason) {
     return Math.max(0, Number(window.audio && window.audio.currentTime) || 0);
   }
 
-  function playbackDuration(song) {
-    try {
-      if (typeof window.getPlaybackDurationSeconds === 'function') {
-        var live = Number(window.getPlaybackDurationSeconds()) || 0;
+  function playbackDuration(song, media) {
+    // During precommit the transport clock still belongs to the outgoing
+    // song. Prefer the incoming deck's measured duration over its metadata.
+    var measured = toNumber(media && media.duration, 0);
+    if (measured > 0) return measured;
+    if (!song) return 0;
+    if (!media && song === currentSong() && typeof window.getPlaybackDurationSeconds === 'function') {
+      try {
+        var live = Number(window.getPlaybackDurationSeconds());
+        if (live === Infinity) return 0;
         if (live > 0) return live;
-      }
-    } catch (_) { }
-    var value = Number(song && (song.duration || song.durationSec || song.duration_ms || song.dt)) || 0;
-    if (value > 10000) value /= 1000;
-    return Math.max(0, value);
+      } catch (_) { }
+    }
+    var seconds = toNumber(song.durationSec, 0);
+    if (seconds > 0) return seconds;
+    var milliseconds = toNumber(song.durationMs || song.duration_ms || song.dt, 0);
+    if (milliseconds > 0) return milliseconds / 1000;
+    var value = toNumber(song.duration, 0);
+    return Math.max(0, value > 10000 ? value / 1000 : value);
   }
 
   function beatBpm(map) {
@@ -37750,6 +37836,7 @@ function clearPlayerControlFocusState(reason) {
     options = options || {};
     var restoreOwner = options.owner || activeOutputOwner();
     var pendingExecution = state.activeExecutionPending;
+    state.generation++;
     state.executionSerial++;
     state.executionStartedAt = 0;
     state.executionTimeoutMs = EXECUTION_TIMEOUT_MS;
@@ -37946,7 +38033,7 @@ function clearPlayerControlFocusState(reason) {
         try {
           window.shinayuuAutoMixCriticalUntil = performance.now() + 1050;
           document.body.classList.add('sy-automix-handoff', 'sy-automix-ui-precommitted');
-          var duration = playbackDuration(pending.toSong) || Number(media && media.duration) || 0;
+          var duration = playbackDuration(pending.toSong, media);
           if (typeof window.beginSmoothProgressHandoff === 'function') window.beginSmoothProgressHandoff(media || null, duration);
           if (typeof window.startPlaybackProgressTicker === 'function') window.startPlaybackProgressTicker();
 
@@ -38005,8 +38092,8 @@ function clearPlayerControlFocusState(reason) {
         if (proxy) data = { proxyUrl: proxy, url: proxy };
       }
       if (!data || data.trial || (!data.url && !data.proxyUrl)) return null;
-      var local = providerKey(song) === 'local' || song.type === 'local' || song.localUrl;
-      var proxyUrl = local ? (data.proxyUrl || data.url) : (data.proxyUrl || ('/api/audio?url=' + encodeURIComponent(data.url)));
+      var proxyUrl = typeof window.playbackMediaUrlFromDescriptor === 'function'
+        ? window.playbackMediaUrlFromDescriptor(data) : (data.proxyUrl || data.url);
       var descriptor = { proxyUrl: proxyUrl, playbackData: data, expiresAt: Date.now() + 3.5 * 60 * 1000 };
       state.descriptorCache[key] = descriptor;
       return descriptor;
@@ -38105,6 +38192,21 @@ function clearPlayerControlFocusState(reason) {
     }
   }
 
+  // Cue analysis can select an early chorus. Constrain automatic handoffs
+  // to the terminal window of the actual track duration. Manual mix stays immediate.
+  function safeMixTriggerAt(duration, proposedTrigger, fadeSec, warmupSec, gapless) {
+    if (!(duration > 0) || !isFinite(duration)) return Infinity;
+    var lead = gapless ? 0.9 : clamp((Number(fadeSec) || 0) + (Number(warmupSec) || 0), 0.65, 11.2);
+    lead = Math.min(lead, duration * 0.25);
+    var floor = duration - lead;
+    if (!(proposedTrigger >= 0) || !isFinite(proposedTrigger)) return floor;
+    return Math.max(floor, Math.min(proposedTrigger, duration - Math.min(0.4, lead)));
+  }
+
+  function spotifyReplacementTime(duration) {
+    return duration > 0 ? duration - Math.min(0.24, duration * 0.25) : Infinity;
+  }
+
   function pendingFromPlan(plan, fromSong, toSong, fromIndex, toIndex, descriptor, duration, token, fromMap, toMap) {
     var chosen = plan && plan.chosen || {};
     var recipe = chosen.recipeCandidate || {};
@@ -38151,6 +38253,12 @@ function clearPlayerControlFocusState(reason) {
       bStart = 0;
       timelineExecution = null;
     }
+    // A second Spotify deck is unavailable. A direct replacement should
+    // wait until the final two scheduler ticks, even for an 8-second recipe.
+    var directReplace = fromSpotify && toSpotify;
+    var triggerAt = directReplace
+      ? spotifyReplacementTime(duration)
+      : safeMixTriggerAt(duration, fadeStartA - warmupSec, fadeSec, warmupSec, gapless);
     return {
       token: token,
       fromIndex: fromIndex,
@@ -38164,7 +38272,8 @@ function clearPlayerControlFocusState(reason) {
       timelineExecution: timelineExecution,
       fadeSec: fadeSec,
       warmupSec: warmupSec,
-      triggerAt: Math.max(0, Math.min(fadeStartA - warmupSec, (duration || exitTime) - fadeSec - 0.45)),
+      triggerAt: triggerAt,
+      plannedDuration: duration,
       fadeStartA: fadeStartA,
       bStart: bStart,
       gapless: gapless,
@@ -38226,7 +38335,8 @@ function clearPlayerControlFocusState(reason) {
       });
       try { incoming.currentTime = Math.max(0, pending.bStart || 0); } catch (_) { }
       prepareSecondaryAudioGraph(incoming);
-      if (!state.enabled || Number(window.trackSwitchToken) !== pending.token || Number(window.currentIdx) !== pending.fromIndex) {
+      if (!state.enabled || (state.pending !== pending && state.activeExecutionPending !== pending)
+          || Number(window.trackSwitchToken) !== pending.token || Number(window.currentIdx) !== pending.fromIndex) {
         stopPreparedAudio(incoming);
         return false;
       }
@@ -38268,8 +38378,9 @@ function clearPlayerControlFocusState(reason) {
     var toSong = window.playQueue[toIndex];
     if (!fromSong || !toSong || isPodcast(fromSong) || isPodcast(toSong)) return;
     var token = Number(window.trackSwitchToken);
-    var cooldownKey = songKey(fromSong) + '>' + songKey(toSong);
-    if (state.failureCooldown[cooldownKey] > Date.now()) return;
+    var cooldownKey = trackFailureKey(fromSong) + '>' + trackFailureKey(toSong);
+    if (state.failureCooldown[cooldownKey] > Date.now()
+        || trackCoolingDown(toSong)) return;
     state.preparing = true;
     setStatus('preparing');
     var generation = ++state.generation;
@@ -38282,12 +38393,13 @@ function clearPlayerControlFocusState(reason) {
       ]);
       if (!state.enabled || generation !== state.generation || token !== Number(window.trackSwitchToken) || fromIndex !== Number(window.currentIdx)) return;
       var descriptor = await descriptorPromise;
+      if (generation !== state.generation || token !== Number(window.trackSwitchToken)) return;
       var spotifyPrepared = null;
       if (isSpotify(toSong) && typeof window.prepareSpotifyDirectForSong === 'function') {
         try {
           spotifyPrepared = await window.prepareSpotifyDirectForSong(toSong, {});
         } catch (spotifyPrepareError) {
-          markTrackFailure(toSong, 90000);
+          if (generation === state.generation && token === Number(window.trackSwitchToken)) markTrackFailure(toSong, 90000);
           throw spotifyPrepareError;
         }
       }
@@ -38324,12 +38436,13 @@ function clearPlayerControlFocusState(reason) {
         setStatus(state.pending.gapless ? 'gapless' : 'fallback');
       }
     } catch (error) {
+      if (generation !== state.generation || token !== Number(window.trackSwitchToken)) return;
       console.warn('[CuefieldAutoMix] prepare failed:', error && (error.message || error));
       state.failureCooldown[cooldownKey] = Date.now() + 45000;
       state.pending = null;
       setStatus('error');
     } finally {
-      state.preparing = false;
+      if (generation === state.generation) state.preparing = false;
     }
   }
 
@@ -38450,7 +38563,7 @@ function clearPlayerControlFocusState(reason) {
       // reset AutoMix and paused `incoming`, creating the audible stop after the
       // crossfade.  The album-gapless adoption path changes metadata/queue state
       // without interrupting the media clock that is already playing.
-      var incomingDuration = playbackDuration(pending.toSong) || Number(incoming.duration) || 0;
+      var incomingDuration = playbackDuration(pending.toSong, incoming);
       if (pending.uiPrecommitPromise) await pending.uiPrecommitPromise;
       else if (!pending.uiPrecommitted) await commitAutoMixUiHandoff(pending, incoming, executionSerial);
       if (executionSerial != null && !executionActive(executionSerial)) return false;
@@ -38594,7 +38707,12 @@ function clearPlayerControlFocusState(reason) {
   }
 
   async function runAudibleDualDeckMix(pending, outgoing, incoming, userVolume, executionSerial) {
-    var durationMs = Math.max(7500, Number(pending.fadeSec || 8) * 1000);
+    // Keep the curve within the audible tail. Gapless recipes and very
+    // short tracks have substantially less than a full-length crossfade.
+    var remaining = playbackDuration(pending.fromSong, outgoing) - Number(outgoing.currentTime || 0);
+    var fadeSeconds = pending.gapless ? Math.min(.9, pending.fadeSec) : pending.fadeSec;
+    if (remaining > 0) fadeSeconds = Math.min(fadeSeconds, remaining);
+    var durationMs = Math.max(120, fadeSeconds * 1000);
     var ratio = clamp(Number(pending.tempoRatio) || 1, 0.94, 1.06);
     var graphCrossfade = schedulePreparedGraphCrossfade(incoming, userVolume, durationMs);
     try {
@@ -38819,7 +38937,7 @@ function clearPlayerControlFocusState(reason) {
       incoming.currentTime = Math.max(0, Number(pending.bStart) || 0);
       await incoming.play();
       if (!await waitForSecondaryProgress(incoming, 2200)) throw new Error('AUTOMIX_SECONDARY_NOT_PROGRESSING');
-      var incomingDuration = playbackDuration(pending.toSong) || Number(incoming.duration) || 0;
+      var incomingDuration = playbackDuration(pending.toSong, incoming);
       if (!pending.uiPrecommitted) await commitAutoMixUiHandoff(pending, incoming, executionSerial);
       if (!executionActive(executionSerial)) return false;
       var fadeMs = pending.gapless ? 420 : Math.max(1050, Math.min(1800, Number(pending.fadeSec || 1.4) * 1000));
@@ -39034,6 +39152,18 @@ function clearPlayerControlFocusState(reason) {
     }
     var pending = state.pending;
     if (!validatePendingQueue(pending)) return;
+    var knownDuration = playbackDuration(currentSong());
+    if (!(knownDuration > 0)) return;
+    if (!isFinite(knownDuration)) return;
+    var hardFloor = safeMixTriggerAt(knownDuration, pending.triggerAt, pending.fadeSec, pending.warmupSec, pending.gapless);
+    if (pending.fromSpotify && pending.toSpotify) {
+      hardFloor = spotifyReplacementTime(knownDuration);
+    } else if (knownDuration !== pending.plannedDuration) {
+      // A later duration correction invalidates the original cue window.
+      hardFloor = safeMixTriggerAt(knownDuration, 0, pending.fadeSec, pending.warmupSec, pending.gapless);
+    }
+    pending.triggerAt = hardFloor;
+    pending.plannedDuration = knownDuration;
     var remainingSec = Math.max(0, Math.ceil(pending.triggerAt - playbackTime()));
     if (remainingSec !== state.lastCountdownSec) {
       state.lastCountdownSec = remainingSec;
@@ -41984,6 +42114,9 @@ async function loadPlaylistIntoQueueById(id, autoplay, title, opts) {
 /* ===== js/modules/06-lyrics/04-progress-seek.js ===== */
 var progressDragState = {
   active: false,
+  pointerId: null,
+  owner: null,
+  cancelSeekWait: null,
   lastParticleAt: 0,
   previewTime: 0,
   previewDuration: 0,
@@ -42004,12 +42137,28 @@ var progressDragState = {
   previewSettleStartedAt: 0,
   previewSettleMedia: null,
   previewSettleMediaSrc: '',
-  resumePlaySerial: 0,
   barRect: null,
   pendingPointer: null,
   pointerPreviewRaf: 0
 };
 var progressLyricPreviewRaf = 0;
+function progressSpotifyActive() {
+  return !!(window.activePlaybackTransport === 'spotify' && window.spotifyDirectState && window.spotifyDirectState.active);
+}
+function captureProgressOwner() {
+  return {
+    token: trackSwitchToken,
+    spotify: progressSpotifyActive(),
+    spotifySerial: window.spotifyDirectState && window.spotifyDirectState.ownershipSerial
+  };
+}
+function progressOwnerCurrent() {
+  var owner = progressDragState.owner;
+  if (!owner) return true;
+  if (owner.token !== trackSwitchToken || owner.spotify !== progressSpotifyActive()
+      || window.activePlaybackTransport === 'spotify-pending') return false;
+  return !owner.spotify || owner.spotifySerial === window.spotifyDirectState.ownershipSerial;
+}
 function progressSeekPreviewVisualReady() {
   if (!lyricsLines || !lyricsLines.length || (fx && fx.particleLyrics === false)) return true;
   if (typeof stageLyricProgressSeekVisualReady !== 'function') return true;
@@ -42017,6 +42166,7 @@ function progressSeekPreviewVisualReady() {
 }
 function clearProgressPreviewHold(serial) {
   if (serial && progressDragState.previewHoldSerial && serial !== progressDragState.previewHoldSerial) return false;
+  if (progressDragState.cancelSeekWait) progressDragState.cancelSeekWait();
   progressDragState.previewHoldUntil = 0;
   progressDragState.previewHoldSerial = 0;
   progressDragState.previewClockRunning = false;
@@ -42031,9 +42181,20 @@ function clearProgressPreviewHold(serial) {
 }
 function isProgressDragPreviewActive() {
   if (!progressDragState || progressDragState.previewDuration <= 0) return false;
-  if (progressDragState.active) return true;
+  if (progressDragState.active) {
+    if (!progressOwnerCurrent() || (progressDragState.media && !progressSeekMediaStillCurrent(progressDragState.media, progressDragState.mediaSrc))) {
+      endProgressDrag(null, false);
+      return false;
+    }
+    return true;
+  }
   var now = performance.now();
   if (progressDragState.previewHoldSerial) {
+    if (!progressOwnerCurrent() || (progressDragState.previewSettleMedia &&
+        !progressSeekMediaStillCurrent(progressDragState.previewSettleMedia, progressDragState.previewSettleMediaSrc))) {
+      clearProgressPreviewHold();
+      return false;
+    }
     if (progressDragState.previewAudioSettled && progressSeekPreviewVisualReady()) {
       if (!progressDragState.previewReleaseAt) {
         progressDragState.previewReleaseAt = now + Math.max(34, Number(progressDragState.previewReleaseDelay) || 96);
@@ -42086,10 +42247,11 @@ function beginProgressPreviewHold(serial, holdMs, runClock, media, mediaSrc, tar
   scheduleProgressLyricPreviewTick();
 }
 function finishProgressPreviewHold(serial, settleMs) {
-  if (serial && progressDragState.previewHoldSerial && serial !== progressDragState.previewHoldSerial) return;
+  if (serial !== progressDragState.previewHoldSerial) return;
   var settleMedia = progressDragState.previewSettleMedia;
   var mediaSeconds = settleMedia && isFinite(Number(settleMedia.currentTime)) ? Math.max(0, Number(settleMedia.currentTime)) : null;
   if (mediaSeconds != null) progressDragState.previewTime = mediaSeconds;
+  else if (progressSpotifyActive()) progressDragState.previewTime = getPlaybackCurrentSeconds();
   progressDragState.previewAudioSettled = true;
   progressDragState.previewReleaseDelay = Math.max(34, Number(settleMs) || 96);
   if (progressDragState.previewClockShouldRun) {
@@ -42120,7 +42282,9 @@ function normalizePlaybackDurationSeconds(value) {
 }
 function playbackDurationFromSong(song) {
   if (!song) return 0;
-  return normalizePlaybackDurationSeconds(song.duration || song.durationMs || song.dt || 0);
+  var milliseconds = Number(song.durationMs || song.dt);
+  if (isFinite(milliseconds) && milliseconds > 0) return milliseconds / 1000;
+  return normalizePlaybackDurationSeconds(song.duration || 0);
 }
 function activeAutoMixHandoffClock() {
   var clock = window.shinayuuAutoMixHandoffClock;
@@ -42131,7 +42295,11 @@ function getPlaybackDurationSeconds() {
   var handoff = activeAutoMixHandoffClock();
   if (handoff) {
     var liveDuration = Number(handoff.media.duration) || Number(handoff.duration) || 0;
-    if (liveDuration > 0) return liveDuration;
+    if (isFinite(liveDuration) && liveDuration > 0) return liveDuration;
+  }
+  if (window.activePlaybackTransport === 'spotify-pending') {
+    var pendingDuration = Number(window.spotifyDirectState && window.spotifyDirectState.durationMs);
+    return isFinite(pendingDuration) && pendingDuration > 0 ? pendingDuration / 1000 : playbackDurationFromSong(currentCoverSong());
   }
   if (audio && isFinite(audio.duration) && audio.duration > 0) return audio.duration;
   return playbackDurationFromSong(currentCoverSong());
@@ -42139,6 +42307,10 @@ function getPlaybackDurationSeconds() {
 function getPlaybackCurrentSeconds() {
   var handoff = activeAutoMixHandoffClock();
   if (handoff && isFinite(Number(handoff.media.currentTime))) return Math.max(0, Number(handoff.media.currentTime) || 0);
+  if (window.activePlaybackTransport === 'spotify-pending') {
+    var pendingPosition = Number(window.spotifyDirectState && window.spotifyDirectState.positionMs);
+    return isFinite(pendingPosition) && pendingPosition > 0 ? pendingPosition / 1000 : 0;
+  }
   return audio && isFinite(audio.currentTime) && audio.currentTime > 0 ? audio.currentTime : 0;
 }
 var playbackProgressFrameState = {
@@ -42299,9 +42471,10 @@ function updatePlaybackProgressUi(options) {
 }
 function playbackProgressTickerShouldRun() {
   if (playbackProgressFrameState.handoff || progressDragState.active || isProgressDragPreviewActive()) return true;
-  if (window.spotifyDirectState && window.spotifyDirectState.active && window.spotifyDirectState.isPlaying) return true;
+  if (progressSpotifyActive()) return !!window.spotifyDirectState.isPlaying;
   var handoff = activeAutoMixHandoffClock();
   if (handoff && handoff.media && !handoff.media.paused && !handoff.media.ended) return true;
+  if (window.activePlaybackTransport === 'spotify-pending') return false;
   return !!(audio && !audio.paused && !audio.ended);
 }
 function playbackProgressFrameTick() {
@@ -42351,21 +42524,26 @@ function playbackTransitionHasAudibleNextDeck() {
   );
 }
 
+function ownsHtmlProgress(media) {
+  if (!media || media !== audio || window.activePlaybackTransport === 'spotify-pending' || progressSpotifyActive()) return false;
+  return media.__mineradioTrackSwitchToken == null || Number(media.__mineradioTrackSwitchToken) === Number(trackSwitchToken);
+}
 function bindPlaybackProgressEvents(audioEl) {
   if (!audioEl || audioEl._mineradioProgressBound) return;
   audioEl._mineradioProgressBound = true;
   ['loadedmetadata', 'durationchange', 'timeupdate', 'seeked', 'play', 'pause', 'emptied'].forEach(function (name) {
     audioEl.addEventListener(name, function () {
+      if (!ownsHtmlProgress(audioEl)) return;
       updatePlaybackProgressUi({ forceText: name !== 'timeupdate' });
       if (name === 'play' || name === 'timeupdate' || name === 'seeked') startPlaybackProgressTicker();
     });
   });
   audioEl.addEventListener('timeupdate', function () {
-    if (typeof tickCuefieldAutoMix === 'function') tickCuefieldAutoMix();
+    if (ownsHtmlProgress(audioEl) && !progressDragState.active && typeof tickCuefieldAutoMix === 'function') tickCuefieldAutoMix();
   });
   ['play', 'playing', 'pause', 'ended', 'emptied', 'abort', 'error'].forEach(function (name) {
     audioEl.addEventListener(name, function () {
-      if (audioEl !== audio) return;
+      if (!ownsHtmlProgress(audioEl)) return;
       if (Number(audioEl.__mineradioTrackSwitchToken) !== Number(trackSwitchToken)) return;
       if (
         name !== 'emptied'
@@ -42379,7 +42557,7 @@ function bindPlaybackProgressEvents(audioEl) {
   });
   ['error', 'stalled', 'waiting'].forEach(function (name) {
     audioEl.addEventListener(name, function () {
-      if (audioEl !== audio) return;
+      if (!ownsHtmlProgress(audioEl)) return;
       if (Number(audioEl.__mineradioTrackSwitchToken) !== Number(trackSwitchToken)) return;
       if (typeof playbackMediaMatchesCurrentQueueItem === 'function' && !playbackMediaMatchesCurrentQueueItem(audioEl)) return;
       var owner = {
@@ -42419,12 +42597,16 @@ function renderProgressPreview(currentSec, durationSec) {
   if (durationSec > 0 && currentSec > durationSec) currentSec = durationSec;
   setProgressVisual(durationSec > 0 ? (currentSec / durationSec * 100) : 0);
   var timeDisplay = document.getElementById('time-display');
-  if (timeDisplay) timeDisplay.textContent = formatProgramTime(currentSec) + ' / ' + (durationSec > 0 ? formatProgramTime(durationSec) : '0:00');
+  if (timeDisplay) {
+    var timeText = formatProgramTime(currentSec) + ' / ' + (durationSec > 0 ? formatProgramTime(durationSec) : '0:00');
+    if (timeText !== playbackProgressFrameState.lastTimeText) timeDisplay.textContent = timeText;
+    playbackProgressFrameState.lastTimeText = timeText;
+  }
 }
 function progressPointerPreviewFromEvent(e) {
   var durationSec = getPlaybackDurationSeconds();
-  var spotifyActive = window.spotifyDirectState && window.spotifyDirectState.active;
-  if ((!audio && !spotifyActive) || !durationSec) return null;
+  var spotifyActive = progressSpotifyActive();
+  if ((!audio && !spotifyActive) || !isFinite(durationSec) || durationSec <= 0) return null;
   var bar = document.getElementById('progress-bar');
   if (!bar) return null;
   var rect = progressDragState.active && progressDragState.barRect
@@ -42484,6 +42666,7 @@ function waitForProgressSeekReady(media, targetTime, serial, timeoutMs) {
     var done = false;
     var timer = null;
     function cleanup() {
+      if (progressDragState.cancelSeekWait === onError) progressDragState.cancelSeekWait = null;
       if (timer) clearTimeout(timer);
       media.removeEventListener('seeked', onReady);
       media.removeEventListener('timeupdate', onReady);
@@ -42502,6 +42685,7 @@ function waitForProgressSeekReady(media, targetTime, serial, timeoutMs) {
       if (progressSeekTargetReached(media, targetTime, serial)) finish(true);
     }
     function onError() { finish(false); }
+    progressDragState.cancelSeekWait = onError;
     media.addEventListener('seeked', onReady, { once: true });
     media.addEventListener('timeupdate', onReady);
     media.addEventListener('canplay', onReady);
@@ -42512,32 +42696,13 @@ function waitForProgressSeekReady(media, targetTime, serial, timeoutMs) {
   });
 }
 function progressSeekMediaStillCurrent(media, mediaSrc) {
-  return !!(media && audio === media && (media.currentSrc || media.src || '') === mediaSrc);
-}
-function restoreProgressSeekAudio(media, mediaSrc, resumeAfterSeek, serial) {
-  if (serial !== progressDragState.commitSerial) return;
-  if (!progressSeekMediaStillCurrent(media, mediaSrc)) {
-    clearProgressPreviewHold(serial);
-    return;
-  }
-  if (!resumeAfterSeek) {
-    progressDragState.resumePlaySerial = 0;
-    finishProgressPreviewHold(serial, 96);
-    try { if (media && !media.paused) media.pause(); } catch (pauseErr) { }
-    if (typeof restorePlaybackGain === 'function') restorePlaybackGain();
-    return;
-  }
-  if (progressDragState.resumePlaySerial !== serial || (media && media.paused)) {
-    primeProgressSeekPlayback(media, mediaSrc, serial);
-  }
-  finishProgressPreviewHold(serial, 96);
+  return !!(progressOwnerCurrent() && ownsHtmlProgress(media) && (media.currentSrc || media.src || '') === mediaSrc);
 }
 function primeProgressSeekPlayback(media, mediaSrc, serial) {
   if (serial !== progressDragState.commitSerial) return false;
   if (!progressSeekMediaStillCurrent(media, mediaSrc)) return false;
-  progressDragState.resumePlaySerial = serial;
   if (typeof attemptAudioPlay === 'function') {
-    attemptAudioPlay({ manual: true, silent: true, fade: true });
+    attemptAudioPlay({ manual: true, silent: true, fade: true, expectedMedia: media, expectedToken: trackSwitchToken });
     return true;
   }
   try {
@@ -42560,18 +42725,19 @@ function primeProgressSeekPlayback(media, mediaSrc, serial) {
   }
 }
 function commitProgressSeek(targetTime, resumeAfterSeek) {
-  var spotifyActive = window.spotifyDirectState && window.spotifyDirectState.active && typeof window.seekSpotifyDirect === 'function';
+  if (window.activePlaybackTransport === 'spotify-pending') return false;
+  var spotifyActive = progressSpotifyActive();
+  if (spotifyActive && typeof window.seekSpotifyDirect !== 'function') return false;
+  progressDragState.owner = captureProgressOwner();
   var media = progressDragState.media || audio;
-  var durationSec = progressDragState.previewDuration || getPlaybackDurationSeconds();
+  var durationSec = getPlaybackDurationSeconds();
+  if (!isFinite(durationSec) || durationSec <= 0) return false;
   if (spotifyActive) {
-    if (!durationSec) return false;
     targetTime = clampRange(Number(targetTime) || 0, 0, durationSec);
     var spotifySerial = ++progressDragState.commitSerial;
     progressDragState.previewTime = targetTime;
     progressDragState.previewDuration = durationSec;
-    progressDragState.previewHoldSerial = spotifySerial;
-    progressDragState.previewHoldUntil = performance.now() + 4200;
-    progressDragState.previewClockShouldRun = !!resumeAfterSeek;
+    beginProgressPreviewHold(spotifySerial, 4200, resumeAfterSeek, null, 'spotify-direct', targetTime);
     progressDragState.previewClockRunning = !!resumeAfterSeek;
     progressDragState.previewClockBase = targetTime;
     progressDragState.previewClockStartedAt = performance.now();
@@ -42579,7 +42745,7 @@ function commitProgressSeek(targetTime, resumeAfterSeek) {
     syncBeatMapPlaybackCursor(targetTime, true);
     if (typeof onPlaybackClockDiscontinuity === 'function') onPlaybackClockDiscontinuity(targetTime, 'spotify-progress-seek');
     Promise.resolve(window.seekSpotifyDirect(targetTime)).then(function (ok) {
-      if (spotifySerial !== progressDragState.commitSerial) return;
+      if (spotifySerial !== progressDragState.commitSerial || !progressOwnerCurrent()) return;
       if (ok !== true) { clearProgressPreviewHold(spotifySerial); return; }
       finishProgressPreviewHold(spotifySerial, 96);
     }).catch(function (err) {
@@ -42588,49 +42754,54 @@ function commitProgressSeek(targetTime, resumeAfterSeek) {
     });
     return true;
   }
-  if (!media) return;
-  if (!durationSec) return;
-  targetTime = clampRange(Number(targetTime) || 0, 0, durationSec);
+  if (!media) return false;
+  // Calling play() at exactly EOF restarts HTML media from the beginning.
+  var seekEnd = resumeAfterSeek && durationSec > 0.25 ? durationSec - 0.12 : durationSec;
+  targetTime = clampRange(Number(targetTime) || 0, 0, seekEnd);
   var mediaSrc = progressDragState.mediaSrc || (media.currentSrc || media.src || '');
   var serial = ++progressDragState.commitSerial;
   if (!progressSeekMediaStillCurrent(media, mediaSrc)) {
     clearProgressPreviewHold();
-    progressDragState.resumePlaySerial = 0;
     return false;
   }
   progressDragState.previewTime = targetTime;
   progressDragState.previewDuration = durationSec;
   beginProgressPreviewHold(serial, 2800, !!resumeAfterSeek, media, mediaSrc, targetTime);
-  if (typeof setAudioOutputGainImmediate === 'function') setAudioOutputGainImmediate(0);
   try {
     media.currentTime = targetTime;
     if (typeof onPlaybackClockDiscontinuity === 'function') onPlaybackClockDiscontinuity(targetTime, 'html-progress-seek');
   } catch (err) {
     console.warn('[ProgressSeek] commit failed:', err && (err.message || err));
-    progressDragState.previewClockRunning = false;
-    finishProgressPreviewHold(serial, 48);
-    restoreProgressSeekAudio(media, mediaSrc, false, serial);
-    return;
+    clearProgressPreviewHold(serial);
+    if (progressSeekMediaStillCurrent(media, mediaSrc)) {
+      if (typeof restorePlaybackGain === 'function') restorePlaybackGain();
+      if (resumeAfterSeek && media.paused) primeProgressSeekPlayback(media, mediaSrc, serial);
+      updatePlaybackProgressUi({ forceText: true });
+    }
+    return false;
   }
   if (resumeAfterSeek) primeProgressSeekPlayback(media, mediaSrc, serial);
   renderProgressPreview(targetTime, durationSec);
   syncBeatMapPlaybackCursor(targetTime, true);
   saveLastPlaybackSnapshot(true, 'seek');
-  waitForProgressSeekReady(media, targetTime, serial, 1800).then(function (ready) {
-    if (serial !== progressDragState.commitSerial || !progressSeekMediaStillCurrent(media, mediaSrc)) return false;
-    if (ready) return true;
-    try { media.currentTime = targetTime; } catch (retryErr) { }
-    return waitForProgressSeekReady(media, targetTime, serial, 1200);
-  }).then(function (ready) {
+  // Seeking is asynchronous. A late ready event must not rewind a playing
+  // stream or reverse a later manual pause/play choice.
+  waitForProgressSeekReady(media, targetTime, serial, 3000).then(function (ready) {
     if (serial !== progressDragState.commitSerial || !progressSeekMediaStillCurrent(media, mediaSrc)) return;
-    if (!ready) console.warn('[ProgressSeek] target did not settle before fallback handoff');
-    restoreProgressSeekAudio(media, mediaSrc, !!resumeAfterSeek && !!ready, serial);
+    if (!ready) console.warn('[ProgressSeek] settling against the current media position');
+    progressDragState.previewClockShouldRun = !media.paused && !media.ended;
+    finishProgressPreviewHold(serial, 96);
   });
+  return true;
 }
 var progressBar = document.getElementById('progress-bar');
 progressBar.addEventListener('pointerdown', function (e) {
-  var spotifyActive = window.spotifyDirectState && window.spotifyDirectState.active;
-  if ((!audio && !spotifyActive) || !getPlaybackDurationSeconds()) return;
+  var spotifyActive = progressSpotifyActive();
+  var duration = getPlaybackDurationSeconds();
+  if (progressDragState.active || e.isPrimary === false || e.button !== 0 ||
+      (!spotifyActive && (!ownsHtmlProgress(audio) || !(audio.currentSrc || audio.src))) || !isFinite(duration) || duration <= 0 ||
+      (spotifyActive && typeof window.seekSpotifyDirect !== 'function') ||
+      window.activePlaybackTransport === 'spotify-pending') return;
   if (typeof resetCuefieldAutoMix === 'function') resetCuefieldAutoMix('manual-seek');
   if (
     typeof albumGaplessState !== 'undefined'
@@ -42639,12 +42810,18 @@ progressBar.addEventListener('pointerdown', function (e) {
     && (albumGaplessState.preload.mixPending || albumGaplessState.preload.mixStarted)
     && typeof clearAlbumGaplessPreload === 'function'
   ) clearAlbumGaplessPreload('manual-seek');
+  // Invalidate the preceding asynchronous commit before pausing for a new drag.
+  progressDragState.commitSerial++;
+  clearProgressPreviewHold();
+  if (playbackProgressFrameState.handoff) clearSmoothProgressHandoffVisual();
+  progressDragState.owner = captureProgressOwner();
+  progressDragState.pointerId = e.pointerId;
   progressDragState.active = true;
   progressDragState.media = spotifyActive ? null : audio;
   progressDragState.mediaSrc = spotifyActive ? 'spotify-direct' : (audio.currentSrc || audio.src || '');
   progressDragState.resumeAfterSeek = spotifyActive
     ? !!window.spotifyDirectState.isPlaying
-    : !!(audio && !audio.paused && !audio.ended && playing);
+    : !!(audio && !audio.paused && !audio.ended);
   progressDragState.previewTime = getPlaybackCurrentSeconds();
   progressDragState.previewDuration = getPlaybackDurationSeconds();
   progressDragState.barRect = progressBar.getBoundingClientRect();
@@ -42658,40 +42835,53 @@ progressBar.addEventListener('pointerdown', function (e) {
   scheduleProgressLyricPreviewTick();
 });
 progressBar.addEventListener('pointermove', function (e) {
-  if (!progressDragState.active) return;
+  if (!progressDragState.active || e.pointerId !== progressDragState.pointerId) return;
   queueProgressPointerPreview(e, true);
 });
 function endProgressDrag(e, commit) {
-  if (!progressDragState.active) return;
-  flushProgressPointerPreview(e);
-  var targetTime = progressDragState.previewTime;
-  var resumeAfterSeek = progressDragState.resumeAfterSeek;
+  if (!progressDragState.active || (e && e.pointerId !== progressDragState.pointerId)) return;
+  var pointerId = progressDragState.pointerId;
   var dragMedia = progressDragState.media;
   var dragMediaSrc = progressDragState.mediaSrc;
+  var ownerCurrent = progressOwnerCurrent() && (!dragMedia || progressSeekMediaStillCurrent(dragMedia, dragMediaSrc));
+  var duration = getPlaybackDurationSeconds();
+  commit = !!(commit && ownerCurrent && isFinite(duration) && duration > 0);
+  if (commit) progressDragState.barRect = progressBar.getBoundingClientRect();
+  else progressDragState.pendingPointer = null;
+  flushProgressPointerPreview(commit ? e : null);
+  var targetTime = progressDragState.previewTime;
+  var resumeAfterSeek = progressDragState.resumeAfterSeek;
   progressDragState.active = false;
+  progressDragState.pointerId = null;
   progressDragState.barRect = null;
   progressBar.classList.remove('is-dragging');
-  try { if (e && e.pointerId != null) progressBar.releasePointerCapture(e.pointerId); } catch (err) { }
-  if (commit !== false) commitProgressSeek(targetTime, resumeAfterSeek);
+  try { progressBar.releasePointerCapture(pointerId); } catch (err) { }
+  if (commit) commitProgressSeek(targetTime, resumeAfterSeek);
   else {
     clearProgressPreviewHold();
-    progressDragState.resumePlaySerial = 0;
-    if (progressSeekMediaStillCurrent(dragMedia, dragMediaSrc) && typeof restorePlaybackGain === 'function') restorePlaybackGain();
+    if (ownerCurrent && dragMedia && resumeAfterSeek) {
+      if (typeof restorePlaybackGain === 'function') restorePlaybackGain();
+      if (dragMedia.paused && !dragMedia.ended) primeProgressSeekPlayback(dragMedia, dragMediaSrc, progressDragState.commitSerial);
+    }
+    updatePlaybackProgressUi({ forceText: true });
   }
   progressDragState.media = null;
   progressDragState.mediaSrc = '';
   progressDragState.resumeAfterSeek = false;
-  if (commit !== false && typeof scheduleCuefieldAutoMixPrepare === 'function') {
+  if (ownerCurrent && typeof scheduleCuefieldAutoMixPrepare === 'function') {
     scheduleCuefieldAutoMixPrepare(trackSwitchToken, currentIdx, 900);
   }
 }
 progressBar.addEventListener('pointerup', function (e) { endProgressDrag(e, true); });
 progressBar.addEventListener('pointercancel', function (e) { endProgressDrag(e, false); });
-progressBar.addEventListener('lostpointercapture', function (e) { endProgressDrag(e, true); });
+progressBar.addEventListener('lostpointercapture', function (e) { endProgressDrag(e, false); });
+window.addEventListener('blur', function () { endProgressDrag(null, false); });
 setInterval(function () {
-  if (!audio) {
-    if (restoredLastPlaybackSnapshot && pendingPlaybackResumeAt > 0) applyRestoredPlaybackProgressUi(restoredLastPlaybackSnapshot);
-    else updatePlaybackProgressUi({ forceText: true });
+  var spotifyOwnsProgress = !!(progressSpotifyActive() || window.activePlaybackTransport === 'spotify-pending');
+  if (!audio || spotifyOwnsProgress) {
+    if (!spotifyOwnsProgress && restoredLastPlaybackSnapshot && pendingPlaybackResumeAt > 0) applyRestoredPlaybackProgressUi(restoredLastPlaybackSnapshot);
+    else if (!playbackProgressFrameState.running) updatePlaybackProgressUi({ forceText: true });
+    if (progressSpotifyActive() && !progressDragState.active) saveLastPlaybackSnapshot(false, 'spotify-tick');
     if (playbackProgressTickerShouldRun()) startPlaybackProgressTicker();
     return;
   }
@@ -43143,7 +43333,8 @@ if (typeof window !== 'undefined') {
 }
 
 function formatLyricTimingOffset(offset) {
-  offset = normalizeLyricTimingOffsetSeconds(offset);
+  // Each slider is limited to 15s. Their net correction can reach 30s.
+  offset = Math.round(Number(offset) * 10) / 10;
   if (!offset) return '0.0s';
   return (offset > 0 ? '+' : '-') + Math.abs(offset).toFixed(1) + 's';
 }
@@ -43207,7 +43398,9 @@ function closeLyricTimingPopover(force) {
 
 function setLyricRangeUiValue(id, value) {
   var input = document.getElementById(id);
-  if (input && document.activeElement !== input) input.value = String(value);
+  // A focused range can outlive its track. Leave a live drag untouched when
+  // it agrees with the model, but reset the thumb on a track change.
+  if (input && Number(input.value) !== value) input.value = String(value);
 }
 
 function updateLyricTimingOffsetUi(songOverride) {

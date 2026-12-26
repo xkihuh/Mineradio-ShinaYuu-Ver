@@ -16,11 +16,23 @@ test('HTML playback uses the provider-owned proxy URL before rebuilding a raw up
   assert.doesNotMatch(start, /opts\.preloadedProxyAudioUrl \|\| '\/api\/audio\?url=' \+ encodeURIComponent\(data\.url\)/);
 });
 
-test('Cuefield and beat prefetch preserve the provider-owned playback proxy', () => {
+test('Cuefield and beat prefetch preserve the provider-owned playback proxy', async () => {
+  const vm = require('node:vm');
   const automix = read('public/js/modules/05-playback/18-cuefield-automix-integration.js');
   const beat = read('public/js/modules/03-beat/00-tempo-worker-cache-prefetch.js');
-  assert.match(automix, /var proxyUrl = local \? \(data\.proxyUrl \|\| data\.url\) : \(data\.proxyUrl \|\| data\.url\);/);
-  assert.match(beat, /return data\.proxyUrl \|\| data\.url \|\| '';/);
+  const player = read('public/js/modules/05-playback/13-playback-start-audio.js');
+  const extract = (body, name) => body.match(new RegExp('^(?:async )?function ' + name + '[(][^]*?^}', 'm'))[0];
+  const ctx = vm.createContext({ songProviderKey: () => 'youtube' });
+  vm.runInContext(extract(player, 'playbackMediaUrlFromDescriptor') + '\n' + extract(beat, 'fetchBeatPrefetchAudioUrl'), ctx);
+  assert.match(automix, /window\.playbackMediaUrlFromDescriptor\(data\)/);
+  for (const data of [{ proxyUrl: '/api/audio?stream=example' },
+    { proxyUrl: '/api/audio?stream=example', url: 'https://test.invalid/media' }]) {
+    ctx.resolveAlbumGaplessPlaybackData = async () => data;
+    assert.equal(await ctx.fetchBeatPrefetchAudioUrl({ id: 'fixture' }), data.proxyUrl);
+  }
+  assert.equal(ctx.playbackMediaUrlFromDescriptor({url:'/api/local/audio'}), '/api/local/audio');
+  assert.equal(ctx.playbackMediaUrlFromDescriptor({url:'https://test.invalid/media'}),
+    '/api/audio?url=https%3A%2F%2Ftest.invalid%2Fmedia');
 });
 
 test('generated renderer bundle contains the same proxy ownership fix', () => {
