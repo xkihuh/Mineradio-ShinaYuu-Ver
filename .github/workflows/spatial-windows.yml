@@ -34,13 +34,19 @@ jobs:
           node <<'NODE'
           const fs=require('fs'), assert=require('assert/strict');
           const old=require('./previous.json');
+          // Match the Git blobs for the new SVG artwork and the font license.
+          // Windows git archive may normalize these files to CRLF.
+          for (const name of ['Manrope-OFL.txt','continue.svg','recent.svg','library.svg','mix.svg']) {
+            const file='target/public/assets/studio/'+name;
+            fs.writeFileSync(file,fs.readFileSync(file,'utf8').replaceAll('\r\n','\n'));
+          }
           assert.equal(old.from,'2.2.2');
           assert.equal(old.to,'2.2.3');
           for(const row of old.files) {
             const f='previous/'+row.path;
             const bytes=Buffer.from(row.contentBase64,'base64');
             if(row.path==='public/assets/studio/Manrope-OFL.txt') {
-              assert.equal(bytes.toString().replaceAll('\r\n','\n'),fs.readFileSync(f,'utf8'));
+              assert.equal(bytes.toString().replaceAll('\r\n','\n'),fs.readFileSync(f,'utf8').replaceAll('\r\n','\n'));
               fs.writeFileSync(f,bytes);
             } else assert(fs.readFileSync(f).equals(bytes),row.path);
           }
