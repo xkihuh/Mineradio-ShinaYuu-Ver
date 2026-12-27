@@ -739,6 +739,8 @@
     }
     function applyState(next){
       next = next || {};
+      var jumped = next.seekSerial != null && next.seekSerial !== state.seekSerial;
+      var changedCue = next.cueIndex != null && next.cueIndex !== state.cueIndex;
       state = Object.assign({}, state, next);
       state.colors = Object.assign({}, state.colors, next.colors || {});
       applyCustomFontPayload(next.customFont);
@@ -752,7 +754,7 @@
       if (motion.beatGlow != null) state.beatGlow = motion.beatGlow;
       if (motion.beatPulse != null) state.beatPulse = motion.beatPulse;
       if (motion.bass != null) state.bass = motion.bass;
-      var text = String(state.text || 'ShinaYuu').replace(/\s+/g, ' ').trim() || 'ShinaYuu';
+      var text = state.intro ? '' : String(state.text || 'ShinaYuu').replace(/\s+/g, ' ').trim() || 'ShinaYuu';
       baseFontSize = Math.round(58 * clamp(state.size, .72, 1.55, 1));
       state.progress = clamp(state.progress, 0, 1, 0);
       state.progressSpan = clamp(state.progressSpan, .75, 18, 4.8);
@@ -787,16 +789,17 @@
       setRootVar('--lyric-weight', String(state.fontWeight));
       setRootVar('--lyric-line-height', String(state.lineHeight));
       setRootVar('--lyric-feather', (state.feather * 100).toFixed(2) + '%');
-      document.body.classList.toggle('show', !!state.enabled);
+      document.body.classList.toggle('show', !!state.enabled && !state.intro);
       document.body.classList.toggle('paused', !state.playing);
       document.body.classList.toggle('highlight', state.highlightFollow === true);
-      document.body.style.opacity = state.enabled ? String(clamp(state.opacity, .28, 1, .92)) : '0';
+      document.body.style.opacity = state.enabled && !state.intro ? String(clamp(state.opacity, .28, 1, .92)) : '0';
       syncLockClasses();
       if (!state.enabled) {
         hideInteractionHint();
         setPointerCapture(false);
       }
-      if (text !== lastText) {
+      if (text !== lastText || changedCue || jumped) {
+        var animateNewLine = text !== lastText && !state.intro && !jumped;
         lastText = text;
         progressText = text;
         displayedProgress = state.progress;
@@ -807,17 +810,18 @@
         line.textContent = text;
         line.setAttribute('data-text', text);
         layoutKey = '';
-        replayLineAnimation();
+        if (animateNewLine) replayLineAnimation();
+        if (jumped || changedCue) setRootVar('--lyric-progress', (displayedProgress * 100).toFixed(2) + '%');
       }
       fitLyricText(false);
     }
     function currentDisplayProgress() {
       var target = clamp(state.progress, 0, 1, 0);
-      if (state.playing && state.progressSpan > 0) {
+      if (state.playing && !state.wordTimed && !state.intro && state.progressSpan > 0) {
         target += Math.max(0, performance.now() - (state.progressReceivedAt || performance.now())) / (state.progressSpan * 1000);
       }
       target = clamp(target, 0, 1, target);
-      if (progressText !== lastText) {
+      if (state.wordTimed || progressText !== lastText) {
         progressText = lastText;
         displayedProgress = target;
       }
@@ -832,7 +836,7 @@
     }
     function currentRawProgress() {
       var target = clamp(state.progress, 0, 1, 0);
-      if (state.playing && state.progressSpan > 0) {
+      if (state.playing && !state.wordTimed && !state.intro && state.progressSpan > 0) {
         target += Math.max(0, performance.now() - (state.progressReceivedAt || performance.now())) / (state.progressSpan * 1000);
       }
       return clamp(target, 0, 1, target);

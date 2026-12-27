@@ -922,17 +922,11 @@ function currentDesktopLyricSnapshot() {
   var playbackDuration = typeof getPlaybackDurationSeconds === 'function'
     ? Number(getPlaybackDurationSeconds()) || 0
     : (audio && isFinite(audio.duration) ? Number(audio.duration) : 0);
-  var playbackRunning = typeof lyricPlaybackClockIsRunning === 'function'
-    ? lyricPlaybackClockIsRunning()
-    : !!playing;
-  var t = typeof getAdjustedLyricPlaybackTime === 'function' ? getAdjustedLyricPlaybackTime(rawT) : rawT;
+  var preview = typeof getProgressDragPreviewSeconds === 'function' ? getProgressDragPreviewSeconds() : null;
+  var t = lyricTimeForPosition(preview == null ? rawT : preview);
   var lines = Array.isArray(lyricsLines) ? lyricsLines : [];
-  if (playbackRunning && lines.length) {
-    var idx = -1;
-    for (var i = 0; i < lines.length; i++) {
-      if (lines[i].t <= t + 0.05) idx = i;
-      else break;
-    }
+  if (lines.length && stageLyricPlaybackTrackAvailable()) {
+    var idx = findStageLyricIndexAtTime(t);
     if (idx >= 0) {
       var curLine = lines[idx] || { t: t, text: '' };
       var nextLine = lines[idx + 1];
@@ -940,10 +934,12 @@ function currentDesktopLyricSnapshot() {
       var span = Math.max(0.75, nextT - curLine.t);
       return {
         text: normalizeDesktopLyricText(curLine.text || currentLyricFallbackText()),
+        cueIndex: idx, wordTimed: lyricLineHasNativeKaraoke(curLine),
         progress: getLyricLineProgress(curLine, nextLine, t),
         progressSpan: span
       };
     }
+    if (stageLyricLinesContainRealLyrics()) return { text: '', progress: 0, progressSpan: 0, intro: true };
     var introText = normalizeDesktopLyricText(currentLyricFallbackText());
     if (introText) {
       var firstLine = lines[0];
@@ -1063,6 +1059,10 @@ function desktopLyricsPayload(forceBeatMap, includeCustomFontData) {
   var payload = {
     enabled: !!fx.desktopLyrics && !isDevelopmentLockedFx('desktopLyrics'),
     text: lyric.text,
+    cueIndex: lyric.cueIndex == null ? -1 : lyric.cueIndex,
+    seekSerial: lyricPlaybackClockRuntime.seekSerial,
+    wordTimed: !!lyric.wordTimed,
+    intro: !!lyric.intro,
     progress: lyric.progress,
     progressSpan: lyric.progressSpan,
     title: meta.title,
@@ -1388,7 +1388,7 @@ function pushDesktopLyricsState(force) {
   var colors = payload.colors || {};
   var motion = payload.motion || {};
   var payloadCustomFontId = payload.customFont ? payload.customFont.id : '';
-  var key = payload.enabled + '|' + payload.text + '|' + Math.round(payload.progress * 1000) + '|' + Math.round((payload.progressSpan || 0) * 100) + '|' + payload.playing + '|' + payload.size + '|' + payload.opacity + '|' + payload.y + '|' + payload.clickThrough + '|' + payload.cinema + '|' + payload.highlightFollow + '|' + payload.frameRate + '|' + payload.fontFamily + '|' + payloadCustomFontId + '|' + payload.fontWeight + '|' + payload.letterSpacing + '|' + payload.lineHeight + '|' + payload.lyricScale + '|' + payload.feather + '|' + payload.beatMapKey + '|' + colors.primary + '|' + colors.secondary + '|' + colors.highlight + '|' + colors.glow + '|' + motion.lyricGlow + '|' + motion.lyricGlowBeat + '|' + Math.round((motion.lyricGlowStrength || 0) * 100) + '|' + Math.round((motion.highBloom || 0) * 100) + '|' + Math.round((motion.beatGlow || 0) * 100) + '|' + Math.round((motion.beatPulse || 0) * 100) + '|' + Math.round((motion.bass || 0) * 100);
+  var key = payload.enabled + '|' + payload.seekSerial + '|' + payload.cueIndex + '|' + payload.text + '|' + Math.round(payload.progress * 1000) + '|' + Math.round((payload.progressSpan || 0) * 100) + '|' + payload.playing + '|' + payload.size + '|' + payload.opacity + '|' + payload.y + '|' + payload.clickThrough + '|' + payload.cinema + '|' + payload.highlightFollow + '|' + payload.frameRate + '|' + payload.fontFamily + '|' + payloadCustomFontId + '|' + payload.fontWeight + '|' + payload.letterSpacing + '|' + payload.lineHeight + '|' + payload.lyricScale + '|' + payload.feather + '|' + payload.beatMapKey + '|' + colors.primary + '|' + colors.secondary + '|' + colors.highlight + '|' + colors.glow + '|' + motion.lyricGlow + '|' + motion.lyricGlowBeat + '|' + Math.round((motion.lyricGlowStrength || 0) * 100) + '|' + Math.round((motion.highBloom || 0) * 100) + '|' + Math.round((motion.beatGlow || 0) * 100) + '|' + Math.round((motion.beatPulse || 0) * 100) + '|' + Math.round((motion.bass || 0) * 100);
   if (!force && key === desktopOverlayPushState.lastLyricsKey && now - desktopOverlayPushState.lyricsAt < 900) return;
   desktopOverlayPushState.lyricsAt = now;
   desktopOverlayPushState.lastLyricsKey = key;

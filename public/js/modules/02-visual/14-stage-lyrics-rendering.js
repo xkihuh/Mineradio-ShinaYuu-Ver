@@ -312,7 +312,7 @@ function stageLyricRestoreWarmupSeconds() {
 
 function stageLyricIndexForSeconds(seconds) {
   if (!lyricsLines || !lyricsLines.length) return -1;
-  var lyricT = typeof getAdjustedLyricPlaybackTime === 'function' ? getAdjustedLyricPlaybackTime(seconds) : seconds;
+  var lyricT = lyricTimeForPosition(seconds);
   var idx = findStageLyricIndexAtTime(lyricT);
   if (idx < 0) idx = 0;
   return Math.max(0, Math.min(lyricsLines.length - 1, idx));
@@ -353,6 +353,8 @@ function clearStageLyricWarmup() {
 
 function invalidateStageLyricPayloadForNewLyrics(reason) {
   stageLyricTrackGeneration += 1;
+  stageLyrics.seekPending = false;
+  stageLyrics.inTimedIntro = false;
   if (typeof invalidateLyricQualityTextures === 'function') invalidateLyricQualityTextures(reason || 'new-lyrics');
   cancelStageLyricResidentBuild();
   clearStageLyricFullTrackWarmup();
@@ -1578,11 +1580,12 @@ function stageLyricPlaybackSeconds() {
   return stageLyricLivePlaybackSeconds();
 }
 function stageLyricProgressSeekVisualReady(seconds) {
-  if (!lyricsLines || !lyricsLines.length || !stageLyrics || !stageLyrics.current) return false;
+  if (!lyricsLines || !lyricsLines.length || !stageLyrics) return false;
   var t = Math.max(0, Number(seconds) || 0);
-  var lyricT = typeof getAdjustedLyricPlaybackTime === 'function' ? getAdjustedLyricPlaybackTime(t) : t;
+  var lyricT = lyricTimeForPosition(t);
   var targetIndex = findStageLyricIndexAtTime(lyricT);
-  if (targetIndex < 0) return stageLyrics.currentIdx === -2;
+  if (targetIndex < 0) return stageLyrics.inTimedIntro ? !stageLyrics.current : stageLyrics.currentIdx === -2;
+  if (!stageLyrics.current) return false;
   if (Number(stageLyrics.currentIdx) !== Number(targetIndex)) return false;
   var data = stageLyrics.current.userData && stageLyrics.current.userData.lyric;
   if (!data || !data.trackPersistent) return true;
@@ -1601,7 +1604,7 @@ function chooseStageLyricPrewarmIndex() {
   var idx = -1;
   try {
     var t = stageLyricPlaybackSeconds();
-    var lyricT = typeof getAdjustedLyricPlaybackTime === 'function' ? getAdjustedLyricPlaybackTime(t) : t;
+    var lyricT = lyricTimeForPosition(t);
     idx = findStageLyricIndexAtTime(lyricT);
   } catch (e) {
     idx = -1;
@@ -2701,7 +2704,6 @@ function getLyricLineProgress(line, nextLine, now) {
     }
     return 1;
   }
-  now += 0.020;
   var nextT = nextLine && nextLine.t > line.t ? nextLine.t : Math.min((audio && audio.duration) || now + 4, line.t + (line.duration || 4.8));
   var span = Math.max(0.75, nextT - line.t);
   var prog = Math.max(0, Math.min(1, (now - line.t) / span));
@@ -3075,7 +3077,7 @@ function buildStageLyricPlaybackPayload(index) {
 
 function findStageLyricIndexAtTime(t) {
   if (!lyricsLines || !lyricsLines.length) return -1;
-  var target = (Number(t) || 0) + 0.05;
+  var target = Number(t) || 0;
   var lo = 0;
   var hi = lyricsLines.length - 1;
   var ans = -1;
@@ -3121,19 +3123,71 @@ function clearStageLyricPauseResumeRestoreTimer() {
   }
 }
 
-function restoreStageLyricsAtPlaybackClock(reason) {
+function requestStageLyricResync() {
+  clearStageLyricRestoreWarmup();
+  clearStageLyricPauseResumeRestoreTimer();
+  stageLyrics.seekPending = true;
+  resetStageLyricResumeFrameGates();
+  if (typeof wakeMainLoopFromBackground === 'function') wakeMainLoopFromBackground();
+}
+
+// Before the first timed line, an empty stage is the correct rendered frame.
+// Dispose the previous sentence and any outgoing fade once, then prime line 0.
+function enterTimedLyricIntro() {
+  if (!stageLyrics.inTimedIntro || stageLyrics.current || stageLyrics.outgoing.length) {
+    if (stageLyrics.current || stageLyrics.outgoing.length || stageLyrics.currentText) clearStageLyrics();
+    stageLyrics.currentIdx = -1;
+    stageLyrics.inTimedIntro = true;
+    scheduleStageLyricPrewarmForIndex(0, 'intro-first-line', 0);
+  }
+  stageLyrics.seekPending = false;
+}
+
+function alignStageLyricsAfterSeek(index, lyricTime) {
+  var mesh = stageLyrics.current;
+  var data = mesh && mesh.userData.lyric;
+  if (data && data.trackPersistent && !stageLyricPersistentTargetRowsReady(mesh, index)) {
+    // A distant target may have been evicted. Build its visible window directly
+    // instead of waiting for the rows between the old and new positions.
+    clearStageLyrics();
+  } else if (data) {
+    data.trackPendingPayload = null;
+    data.trackPendingProgress = null;
+    // A queued row may have updated currentIdx before its texture was ready.
+    // Force showStageLine to bind that row even when the label already matches.
+    if (data.usesTrack && data.trackTargetLineIndex !== index) stageLyrics.currentIdx = -1;
+  }
+  clearStageLyricWarmup();
+  stageLyrics.transitionLineStep = 0;
+  if (!restoreStageLyricsAtPlaybackClock('seek', lyricTime)) return;
+  mesh = stageLyrics.current;
+  data = mesh && mesh.userData.lyric;
+  if (!data) return;
+  while (stageLyrics.outgoing.length) disposeLyricMesh(stageLyrics.outgoing.pop());
+  if (data.usesTrack && data.rowLayers && Number.isFinite(data.trackTargetVirtualIndex)) {
+    var target = data.trackTargetVirtualIndex;
+    snapLyricTrackScroll(data, target, stageLyrics.currentPayload);
+    var snapshot = { targetLineIndex: index, targetVirtualIndex: target, scrollOffset: target };
+    data.rowLayers.forEach(function (row) { primeStageLyricResidentRowTransform(data, row, snapshot); });
+  }
+  var progress = Number(mesh.userData.targetLyricProgress) || 0;
+  mesh.userData.shownLyricProgress = progress;
+  if (data.textMat && data.textMat.uniforms.uProgress) data.textMat.uniforms.uProgress.value = progress;
+  stageLyrics.seekPending = false;
+}
+
+function restoreStageLyricsAtPlaybackClock(reason, position) {
   if (!fx || fx.particleLyrics === false || !lyricsLines || !lyricsLines.length || !stageLyricPlaybackTrackAvailable()) return false;
-  var t = stageLyricPlaybackSeconds();
-  var lyricT = typeof getAdjustedLyricPlaybackTime === 'function' ? getAdjustedLyricPlaybackTime(t) : t;
+  var lyricT = position == null ? lyricTimeForPosition(stageLyricPlaybackSeconds()) : position;
   var idx = findStageLyricIndexAtTime(lyricT);
   if (idx < 0) {
     if (stageLyricLinesContainRealLyrics()) {
-      requestStageLyricWarmup(reason || 'pause-resume-intro', 80);
-      scheduleStageLyricPrewarmForIndex(0, reason || 'pause-resume-intro', 0);
+      enterTimedLyricIntro();
       return false;
     }
     return false;
   }
+  stageLyrics.inTimedIntro = false;
   if (stageLyrics.current && Number(stageLyrics.currentIdx) === Number(idx)) {
     stageLyrics.current.userData.state = 'in';
     stageLyrics.current.userData.age = Math.max(Number(stageLyrics.current.userData.age) || 0, 0.28);
@@ -3245,7 +3299,7 @@ function tickLyricsParticles() {
     retireCurrentStageLyricForIdle();
     return;
   }
-  if (!playing && !previewingSeek) {
+  if (!playing && !previewingSeek && !(pausedWithTrack && stageLyrics.seekPending)) {
     if (pausedWithTrack) {
       if (!stageLyrics.current) restoreStageLyricsAtPlaybackClock('pause-frame-hold');
       if (stageLyrics.current && stageLyrics.current.userData) {
@@ -3259,22 +3313,14 @@ function tickLyricsParticles() {
     return;
   }
   var t = stageLyricPlaybackSeconds();
-  var lyricT = typeof getAdjustedLyricPlaybackTime === 'function' ? getAdjustedLyricPlaybackTime(t) : t;
+  var lyricT = previewingSeek || stageLyrics.seekPending ? lyricTimeForPosition(t) : getAdjustedLyricPlaybackTime(t);
   var newIdx = findStageLyricIndexAtTime(lyricT);
   if (newIdx < 0) {
-    // A track that already has real timed lyrics must never be replaced by the
-    // song title merely because its first lyric starts after an instrumental
-    // intro. Keep the title fallback exclusively for genuinely lyric-less
-    // tracks. This also prevents a stale title mesh from covering Spotify
-    // lyrics after the SDK clock is reconciled following a seek.
-    if (stageLyricLinesContainRealLyrics()) {
-      if (stageLyrics.currentIdx === -2 || (stageLyrics.current && stageLyrics.current.userData && stageLyrics.current.userData.lyric && stageLyrics.current.userData.lyric.fallback)) {
-        retireCurrentStageLyricForIdle();
-      }
-      requestStageLyricWarmup('intro-first-line', 100);
-      scheduleStageLyricPrewarmForIndex(0, 'intro-first-line', 24);
+    if (stageLyrics.inTimedIntro || stageLyricLinesContainRealLyrics()) {
+      enterTimedLyricIntro();
       return;
     }
+    stageLyrics.seekPending = false;
     var introText = currentLyricFallbackText();
     if (!introText) {
       clearStageLyrics();
@@ -3303,6 +3349,10 @@ function tickLyricsParticles() {
       var introLine = { t: 0, text: introText, duration: Math.max(0.8, introEnd), charCount: Math.max(1, introText.length), fallback: true };
       updateLyricMeshProgress(stageLyrics.current, getLyricLineProgress(introLine, null, lyricT));
     }
+    return;
+  }
+  if (stageLyrics.seekPending || stageLyrics.inTimedIntro) {
+    alignStageLyricsAfterSeek(newIdx, lyricT);
     return;
   }
   if ((stageLyrics.currentIdx < 0 || !stageLyrics.current) && stageLyricWarmupPending()) {

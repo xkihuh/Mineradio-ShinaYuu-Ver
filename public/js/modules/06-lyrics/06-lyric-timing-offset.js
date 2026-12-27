@@ -6,7 +6,7 @@ var lyricTimingOffsetMap = readLyricTimingOffsetMap();
 var lyricGlobalDelaySeconds = readLyricGlobalDelaySeconds();
 var lyricTimingPopoverCloseTimer = null;
 var lyricAutomaticSyncProfile = { rate: 1, anchor: 0, offset: 0, confidence: 0, source: 'none', exact: false };
-var lyricPlaybackClockRuntime = { lastRaw: 0, lastAdjusted: 0, lastAt: 0, resetUntil: 0, reason: '' };
+var lyricPlaybackClockRuntime = { seekSerial: 0, lastRaw: 0, lastAdjusted: 0, lastAt: 0, resetUntil: 0, reason: '' };
 // 2.0.15 removes only the old configurable title-fallback wait.
 // Global lyrics delay, per-track progress correction and the 2.0.13 sync clock remain unchanged.
 try { localStorage.removeItem('shinayuu-lyric-title-fallback-wait-v1'); } catch (e) { }
@@ -164,6 +164,18 @@ function lyricPlaybackClockIsRunning() {
   return typeof audio !== 'undefined' && !!(audio && !audio.paused && !audio.ended);
 }
 
+// Preview, prewarming and the desktop overlay may sample different positions
+// in one frame. Those reads must not move the live playback clock.
+function lyricTimeForPosition(rawTime) {
+  var raw = Math.max(0, Number(rawTime) || 0);
+  var profile = lyricAutomaticSyncProfile || {};
+  var effectiveDelay = getLyricGlobalDelaySeconds() - getActiveLyricTimingOffsetSeconds() - (Number(profile.offset) || 0);
+  var helper = typeof window !== 'undefined' ? window.ShinaYuuLyricsSync : null;
+  return helper && typeof helper.mapPlaybackToLyricSeconds === 'function'
+    ? helper.mapPlaybackToLyricSeconds(raw, effectiveDelay, profile.rate || 1, profile.anchor || 0)
+    : Math.max(0, raw - effectiveDelay);
+}
+
 // Legacy no-drift formula: t - getLyricGlobalDelaySeconds() + getActiveLyricTimingOffsetSeconds()
 function getAdjustedLyricPlaybackTime(rawTime) {
   var raw = Math.max(0, Number(rawTime) || 0);
@@ -174,12 +186,7 @@ function getAdjustedLyricPlaybackTime(rawTime) {
   lyricPlaybackClockRuntime.lastRaw = raw;
   lyricPlaybackClockRuntime.lastAt = now;
 
-  var profile = lyricAutomaticSyncProfile || {};
-  var effectiveDelay = getLyricGlobalDelaySeconds() - getActiveLyricTimingOffsetSeconds() - (Number(profile.offset) || 0);
-  var helper = typeof window !== 'undefined' ? window.ShinaYuuLyricsSync : null;
-  var adjusted = helper && typeof helper.mapPlaybackToLyricSeconds === 'function'
-    ? helper.mapPlaybackToLyricSeconds(raw, effectiveDelay, profile.rate || 1, profile.anchor || 0)
-    : Math.max(0, raw - effectiveDelay);
+  var adjusted = lyricTimeForPosition(raw);
   if (!discontinuity && lyricPlaybackClockIsRunning() && adjusted + 0.18 < Number(lyricPlaybackClockRuntime.lastAdjusted || 0)) {
     adjusted = Number(lyricPlaybackClockRuntime.lastAdjusted) || adjusted;
   }
@@ -189,7 +196,9 @@ function getAdjustedLyricPlaybackTime(rawTime) {
 
 function onPlaybackClockDiscontinuity(seconds, reason) {
   resetLyricPlaybackClock(reason || 'clock-discontinuity', seconds);
-  if (stageLyrics) {
+  lyricPlaybackClockRuntime.seekSerial++;
+  if (typeof requestStageLyricResync === 'function') requestStageLyricResync();
+  else if (stageLyrics) {
     stageLyrics.currentIdx = -999;
     stageLyrics.currentDisplayKey = '';
   }
@@ -304,7 +313,9 @@ function refreshLyricTimingAfterOffsetChange() {
   // A manual correction can intentionally move lyrics backwards. Discard the
   // old adjusted time before the overlay reads it, but keep filtering raw jitter.
   lyricPlaybackClockRuntime.lastAdjusted = 0;
-  if (stageLyrics) {
+  lyricPlaybackClockRuntime.seekSerial++;
+  if (typeof requestStageLyricResync === 'function') requestStageLyricResync();
+  else if (stageLyrics) {
     stageLyrics.currentIdx = -999;
     stageLyrics.currentDisplayKey = '';
   }

@@ -105,6 +105,12 @@ function isProgressDragPreviewActive() {
 }
 function getProgressPreviewClockSeconds() {
   var t = Number(progressDragState.previewTime) || 0;
+  if (!progressDragState.active && progressDragState.previewAudioSettled && progressDragState.previewHoldSerial) {
+    // Once the transport has settled, never advance through buffering or pause.
+    var settled = progressDragState.previewSettleMedia;
+    var live = settled ? Number(settled.currentTime) : Number(getPlaybackCurrentSeconds());
+    if (isFinite(live) && live >= 0) return live;
+  }
   if (!progressDragState.active && progressDragState.previewClockRunning && progressDragState.previewHoldUntil > performance.now()) {
     var elapsed = Math.max(0, (performance.now() - (Number(progressDragState.previewClockStartedAt) || performance.now())) / 1000);
     t = (Number(progressDragState.previewClockBase) || 0) + elapsed;
@@ -131,6 +137,13 @@ function beginProgressPreviewHold(serial, holdMs, runClock, media, mediaSrc, tar
   progressDragState.previewClockStartedAt = performance.now();
   progressDragState.previewHoldUntil = performance.now() + Math.max(1200, Number(holdMs) || 2800);
   scheduleProgressLyricPreviewTick();
+}
+function revertProgressSeek(serial) {
+  if (serial !== progressDragState.commitSerial || !progressOwnerCurrent()) return;
+  clearProgressPreviewHold(serial);
+  if (typeof onPlaybackClockDiscontinuity === 'function') {
+    onPlaybackClockDiscontinuity(getPlaybackCurrentSeconds(), 'seek-rejected');
+  }
 }
 function finishProgressPreviewHold(serial, settleMs) {
   if (serial !== progressDragState.previewHoldSerial) return;
@@ -420,6 +433,10 @@ function bindPlaybackProgressEvents(audioEl) {
   ['loadedmetadata', 'durationchange', 'timeupdate', 'seeked', 'play', 'pause', 'emptied'].forEach(function (name) {
     audioEl.addEventListener(name, function () {
       if (!ownsHtmlProgress(audioEl)) return;
+      if (name === 'seeked' && !progressDragState.active && !progressDragState.previewHoldSerial &&
+          typeof onPlaybackClockDiscontinuity === 'function') {
+        onPlaybackClockDiscontinuity(audioEl.currentTime, 'html-media-seek');
+      }
       updatePlaybackProgressUi({ forceText: name !== 'timeupdate' });
       if (name === 'play' || name === 'timeupdate' || name === 'seeked') startPlaybackProgressTicker();
     });
@@ -632,11 +649,11 @@ function commitProgressSeek(targetTime, resumeAfterSeek) {
     if (typeof onPlaybackClockDiscontinuity === 'function') onPlaybackClockDiscontinuity(targetTime, 'spotify-progress-seek');
     Promise.resolve(window.seekSpotifyDirect(targetTime)).then(function (ok) {
       if (spotifySerial !== progressDragState.commitSerial || !progressOwnerCurrent()) return;
-      if (ok !== true) { clearProgressPreviewHold(spotifySerial); return; }
+      if (ok !== true) { revertProgressSeek(spotifySerial); return; }
       finishProgressPreviewHold(spotifySerial, 96);
     }).catch(function (err) {
       console.warn('[SpotifyProgressSeek]', err && (err.message || err));
-      if (spotifySerial === progressDragState.commitSerial) clearProgressPreviewHold(spotifySerial);
+      revertProgressSeek(spotifySerial);
     });
     return true;
   }
@@ -658,7 +675,7 @@ function commitProgressSeek(targetTime, resumeAfterSeek) {
     if (typeof onPlaybackClockDiscontinuity === 'function') onPlaybackClockDiscontinuity(targetTime, 'html-progress-seek');
   } catch (err) {
     console.warn('[ProgressSeek] commit failed:', err && (err.message || err));
-    clearProgressPreviewHold(serial);
+    revertProgressSeek(serial);
     if (progressSeekMediaStillCurrent(media, mediaSrc)) {
       if (typeof restorePlaybackGain === 'function') restorePlaybackGain();
       if (resumeAfterSeek && media.paused) primeProgressSeekPlayback(media, mediaSrc, serial);
@@ -745,6 +762,9 @@ function endProgressDrag(e, commit) {
   if (commit) commitProgressSeek(targetTime, resumeAfterSeek);
   else {
     clearProgressPreviewHold();
+    if (ownerCurrent && typeof onPlaybackClockDiscontinuity === 'function') {
+      onPlaybackClockDiscontinuity(getPlaybackCurrentSeconds(), 'cancelled-seek-preview');
+    }
     if (ownerCurrent && dragMedia && resumeAfterSeek) {
       if (typeof restorePlaybackGain === 'function') restorePlaybackGain();
       if (dragMedia.paused && !dragMedia.ended) primeProgressSeekPlayback(dragMedia, dragMediaSrc, progressDragState.commitSerial);

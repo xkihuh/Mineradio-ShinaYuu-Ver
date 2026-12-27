@@ -13428,7 +13428,7 @@ function stageLyricRestoreWarmupSeconds() {
 
 function stageLyricIndexForSeconds(seconds) {
   if (!lyricsLines || !lyricsLines.length) return -1;
-  var lyricT = typeof getAdjustedLyricPlaybackTime === 'function' ? getAdjustedLyricPlaybackTime(seconds) : seconds;
+  var lyricT = lyricTimeForPosition(seconds);
   var idx = findStageLyricIndexAtTime(lyricT);
   if (idx < 0) idx = 0;
   return Math.max(0, Math.min(lyricsLines.length - 1, idx));
@@ -13469,6 +13469,8 @@ function clearStageLyricWarmup() {
 
 function invalidateStageLyricPayloadForNewLyrics(reason) {
   stageLyricTrackGeneration += 1;
+  stageLyrics.seekPending = false;
+  stageLyrics.inTimedIntro = false;
   if (typeof invalidateLyricQualityTextures === 'function') invalidateLyricQualityTextures(reason || 'new-lyrics');
   cancelStageLyricResidentBuild();
   clearStageLyricFullTrackWarmup();
@@ -14694,11 +14696,12 @@ function stageLyricPlaybackSeconds() {
   return stageLyricLivePlaybackSeconds();
 }
 function stageLyricProgressSeekVisualReady(seconds) {
-  if (!lyricsLines || !lyricsLines.length || !stageLyrics || !stageLyrics.current) return false;
+  if (!lyricsLines || !lyricsLines.length || !stageLyrics) return false;
   var t = Math.max(0, Number(seconds) || 0);
-  var lyricT = typeof getAdjustedLyricPlaybackTime === 'function' ? getAdjustedLyricPlaybackTime(t) : t;
+  var lyricT = lyricTimeForPosition(t);
   var targetIndex = findStageLyricIndexAtTime(lyricT);
-  if (targetIndex < 0) return stageLyrics.currentIdx === -2;
+  if (targetIndex < 0) return stageLyrics.inTimedIntro ? !stageLyrics.current : stageLyrics.currentIdx === -2;
+  if (!stageLyrics.current) return false;
   if (Number(stageLyrics.currentIdx) !== Number(targetIndex)) return false;
   var data = stageLyrics.current.userData && stageLyrics.current.userData.lyric;
   if (!data || !data.trackPersistent) return true;
@@ -14717,7 +14720,7 @@ function chooseStageLyricPrewarmIndex() {
   var idx = -1;
   try {
     var t = stageLyricPlaybackSeconds();
-    var lyricT = typeof getAdjustedLyricPlaybackTime === 'function' ? getAdjustedLyricPlaybackTime(t) : t;
+    var lyricT = lyricTimeForPosition(t);
     idx = findStageLyricIndexAtTime(lyricT);
   } catch (e) {
     idx = -1;
@@ -15817,7 +15820,6 @@ function getLyricLineProgress(line, nextLine, now) {
     }
     return 1;
   }
-  now += 0.020;
   var nextT = nextLine && nextLine.t > line.t ? nextLine.t : Math.min((audio && audio.duration) || now + 4, line.t + (line.duration || 4.8));
   var span = Math.max(0.75, nextT - line.t);
   var prog = Math.max(0, Math.min(1, (now - line.t) / span));
@@ -16191,7 +16193,7 @@ function buildStageLyricPlaybackPayload(index) {
 
 function findStageLyricIndexAtTime(t) {
   if (!lyricsLines || !lyricsLines.length) return -1;
-  var target = (Number(t) || 0) + 0.05;
+  var target = Number(t) || 0;
   var lo = 0;
   var hi = lyricsLines.length - 1;
   var ans = -1;
@@ -16237,19 +16239,71 @@ function clearStageLyricPauseResumeRestoreTimer() {
   }
 }
 
-function restoreStageLyricsAtPlaybackClock(reason) {
+function requestStageLyricResync() {
+  clearStageLyricRestoreWarmup();
+  clearStageLyricPauseResumeRestoreTimer();
+  stageLyrics.seekPending = true;
+  resetStageLyricResumeFrameGates();
+  if (typeof wakeMainLoopFromBackground === 'function') wakeMainLoopFromBackground();
+}
+
+// Before the first timed line, an empty stage is the correct rendered frame.
+// Dispose the previous sentence and any outgoing fade once, then prime line 0.
+function enterTimedLyricIntro() {
+  if (!stageLyrics.inTimedIntro || stageLyrics.current || stageLyrics.outgoing.length) {
+    if (stageLyrics.current || stageLyrics.outgoing.length || stageLyrics.currentText) clearStageLyrics();
+    stageLyrics.currentIdx = -1;
+    stageLyrics.inTimedIntro = true;
+    scheduleStageLyricPrewarmForIndex(0, 'intro-first-line', 0);
+  }
+  stageLyrics.seekPending = false;
+}
+
+function alignStageLyricsAfterSeek(index, lyricTime) {
+  var mesh = stageLyrics.current;
+  var data = mesh && mesh.userData.lyric;
+  if (data && data.trackPersistent && !stageLyricPersistentTargetRowsReady(mesh, index)) {
+    // A distant target may have been evicted. Build its visible window directly
+    // instead of waiting for the rows between the old and new positions.
+    clearStageLyrics();
+  } else if (data) {
+    data.trackPendingPayload = null;
+    data.trackPendingProgress = null;
+    // A queued row may have updated currentIdx before its texture was ready.
+    // Force showStageLine to bind that row even when the label already matches.
+    if (data.usesTrack && data.trackTargetLineIndex !== index) stageLyrics.currentIdx = -1;
+  }
+  clearStageLyricWarmup();
+  stageLyrics.transitionLineStep = 0;
+  if (!restoreStageLyricsAtPlaybackClock('seek', lyricTime)) return;
+  mesh = stageLyrics.current;
+  data = mesh && mesh.userData.lyric;
+  if (!data) return;
+  while (stageLyrics.outgoing.length) disposeLyricMesh(stageLyrics.outgoing.pop());
+  if (data.usesTrack && data.rowLayers && Number.isFinite(data.trackTargetVirtualIndex)) {
+    var target = data.trackTargetVirtualIndex;
+    snapLyricTrackScroll(data, target, stageLyrics.currentPayload);
+    var snapshot = { targetLineIndex: index, targetVirtualIndex: target, scrollOffset: target };
+    data.rowLayers.forEach(function (row) { primeStageLyricResidentRowTransform(data, row, snapshot); });
+  }
+  var progress = Number(mesh.userData.targetLyricProgress) || 0;
+  mesh.userData.shownLyricProgress = progress;
+  if (data.textMat && data.textMat.uniforms.uProgress) data.textMat.uniforms.uProgress.value = progress;
+  stageLyrics.seekPending = false;
+}
+
+function restoreStageLyricsAtPlaybackClock(reason, position) {
   if (!fx || fx.particleLyrics === false || !lyricsLines || !lyricsLines.length || !stageLyricPlaybackTrackAvailable()) return false;
-  var t = stageLyricPlaybackSeconds();
-  var lyricT = typeof getAdjustedLyricPlaybackTime === 'function' ? getAdjustedLyricPlaybackTime(t) : t;
+  var lyricT = position == null ? lyricTimeForPosition(stageLyricPlaybackSeconds()) : position;
   var idx = findStageLyricIndexAtTime(lyricT);
   if (idx < 0) {
     if (stageLyricLinesContainRealLyrics()) {
-      requestStageLyricWarmup(reason || 'pause-resume-intro', 80);
-      scheduleStageLyricPrewarmForIndex(0, reason || 'pause-resume-intro', 0);
+      enterTimedLyricIntro();
       return false;
     }
     return false;
   }
+  stageLyrics.inTimedIntro = false;
   if (stageLyrics.current && Number(stageLyrics.currentIdx) === Number(idx)) {
     stageLyrics.current.userData.state = 'in';
     stageLyrics.current.userData.age = Math.max(Number(stageLyrics.current.userData.age) || 0, 0.28);
@@ -16361,7 +16415,7 @@ function tickLyricsParticles() {
     retireCurrentStageLyricForIdle();
     return;
   }
-  if (!playing && !previewingSeek) {
+  if (!playing && !previewingSeek && !(pausedWithTrack && stageLyrics.seekPending)) {
     if (pausedWithTrack) {
       if (!stageLyrics.current) restoreStageLyricsAtPlaybackClock('pause-frame-hold');
       if (stageLyrics.current && stageLyrics.current.userData) {
@@ -16375,22 +16429,14 @@ function tickLyricsParticles() {
     return;
   }
   var t = stageLyricPlaybackSeconds();
-  var lyricT = typeof getAdjustedLyricPlaybackTime === 'function' ? getAdjustedLyricPlaybackTime(t) : t;
+  var lyricT = previewingSeek || stageLyrics.seekPending ? lyricTimeForPosition(t) : getAdjustedLyricPlaybackTime(t);
   var newIdx = findStageLyricIndexAtTime(lyricT);
   if (newIdx < 0) {
-    // A track that already has real timed lyrics must never be replaced by the
-    // song title merely because its first lyric starts after an instrumental
-    // intro. Keep the title fallback exclusively for genuinely lyric-less
-    // tracks. This also prevents a stale title mesh from covering Spotify
-    // lyrics after the SDK clock is reconciled following a seek.
-    if (stageLyricLinesContainRealLyrics()) {
-      if (stageLyrics.currentIdx === -2 || (stageLyrics.current && stageLyrics.current.userData && stageLyrics.current.userData.lyric && stageLyrics.current.userData.lyric.fallback)) {
-        retireCurrentStageLyricForIdle();
-      }
-      requestStageLyricWarmup('intro-first-line', 100);
-      scheduleStageLyricPrewarmForIndex(0, 'intro-first-line', 24);
+    if (stageLyrics.inTimedIntro || stageLyricLinesContainRealLyrics()) {
+      enterTimedLyricIntro();
       return;
     }
+    stageLyrics.seekPending = false;
     var introText = currentLyricFallbackText();
     if (!introText) {
       clearStageLyrics();
@@ -16419,6 +16465,10 @@ function tickLyricsParticles() {
       var introLine = { t: 0, text: introText, duration: Math.max(0.8, introEnd), charCount: Math.max(1, introText.length), fallback: true };
       updateLyricMeshProgress(stageLyrics.current, getLyricLineProgress(introLine, null, lyricT));
     }
+    return;
+  }
+  if (stageLyrics.seekPending || stageLyrics.inTimedIntro) {
+    alignStageLyricsAfterSeek(newIdx, lyricT);
     return;
   }
   if ((stageLyrics.currentIdx < 0 || !stageLyrics.current) && stageLyricWarmupPending()) {
@@ -42372,6 +42422,12 @@ function isProgressDragPreviewActive() {
 }
 function getProgressPreviewClockSeconds() {
   var t = Number(progressDragState.previewTime) || 0;
+  if (!progressDragState.active && progressDragState.previewAudioSettled && progressDragState.previewHoldSerial) {
+    // Once the transport has settled, never advance through buffering or pause.
+    var settled = progressDragState.previewSettleMedia;
+    var live = settled ? Number(settled.currentTime) : Number(getPlaybackCurrentSeconds());
+    if (isFinite(live) && live >= 0) return live;
+  }
   if (!progressDragState.active && progressDragState.previewClockRunning && progressDragState.previewHoldUntil > performance.now()) {
     var elapsed = Math.max(0, (performance.now() - (Number(progressDragState.previewClockStartedAt) || performance.now())) / 1000);
     t = (Number(progressDragState.previewClockBase) || 0) + elapsed;
@@ -42398,6 +42454,13 @@ function beginProgressPreviewHold(serial, holdMs, runClock, media, mediaSrc, tar
   progressDragState.previewClockStartedAt = performance.now();
   progressDragState.previewHoldUntil = performance.now() + Math.max(1200, Number(holdMs) || 2800);
   scheduleProgressLyricPreviewTick();
+}
+function revertProgressSeek(serial) {
+  if (serial !== progressDragState.commitSerial || !progressOwnerCurrent()) return;
+  clearProgressPreviewHold(serial);
+  if (typeof onPlaybackClockDiscontinuity === 'function') {
+    onPlaybackClockDiscontinuity(getPlaybackCurrentSeconds(), 'seek-rejected');
+  }
 }
 function finishProgressPreviewHold(serial, settleMs) {
   if (serial !== progressDragState.previewHoldSerial) return;
@@ -42687,6 +42750,10 @@ function bindPlaybackProgressEvents(audioEl) {
   ['loadedmetadata', 'durationchange', 'timeupdate', 'seeked', 'play', 'pause', 'emptied'].forEach(function (name) {
     audioEl.addEventListener(name, function () {
       if (!ownsHtmlProgress(audioEl)) return;
+      if (name === 'seeked' && !progressDragState.active && !progressDragState.previewHoldSerial &&
+          typeof onPlaybackClockDiscontinuity === 'function') {
+        onPlaybackClockDiscontinuity(audioEl.currentTime, 'html-media-seek');
+      }
       updatePlaybackProgressUi({ forceText: name !== 'timeupdate' });
       if (name === 'play' || name === 'timeupdate' || name === 'seeked') startPlaybackProgressTicker();
     });
@@ -42899,11 +42966,11 @@ function commitProgressSeek(targetTime, resumeAfterSeek) {
     if (typeof onPlaybackClockDiscontinuity === 'function') onPlaybackClockDiscontinuity(targetTime, 'spotify-progress-seek');
     Promise.resolve(window.seekSpotifyDirect(targetTime)).then(function (ok) {
       if (spotifySerial !== progressDragState.commitSerial || !progressOwnerCurrent()) return;
-      if (ok !== true) { clearProgressPreviewHold(spotifySerial); return; }
+      if (ok !== true) { revertProgressSeek(spotifySerial); return; }
       finishProgressPreviewHold(spotifySerial, 96);
     }).catch(function (err) {
       console.warn('[SpotifyProgressSeek]', err && (err.message || err));
-      if (spotifySerial === progressDragState.commitSerial) clearProgressPreviewHold(spotifySerial);
+      revertProgressSeek(spotifySerial);
     });
     return true;
   }
@@ -42925,7 +42992,7 @@ function commitProgressSeek(targetTime, resumeAfterSeek) {
     if (typeof onPlaybackClockDiscontinuity === 'function') onPlaybackClockDiscontinuity(targetTime, 'html-progress-seek');
   } catch (err) {
     console.warn('[ProgressSeek] commit failed:', err && (err.message || err));
-    clearProgressPreviewHold(serial);
+    revertProgressSeek(serial);
     if (progressSeekMediaStillCurrent(media, mediaSrc)) {
       if (typeof restorePlaybackGain === 'function') restorePlaybackGain();
       if (resumeAfterSeek && media.paused) primeProgressSeekPlayback(media, mediaSrc, serial);
@@ -43012,6 +43079,9 @@ function endProgressDrag(e, commit) {
   if (commit) commitProgressSeek(targetTime, resumeAfterSeek);
   else {
     clearProgressPreviewHold();
+    if (ownerCurrent && typeof onPlaybackClockDiscontinuity === 'function') {
+      onPlaybackClockDiscontinuity(getPlaybackCurrentSeconds(), 'cancelled-seek-preview');
+    }
     if (ownerCurrent && dragMedia && resumeAfterSeek) {
       if (typeof restorePlaybackGain === 'function') restorePlaybackGain();
       if (dragMedia.paused && !dragMedia.ended) primeProgressSeekPlayback(dragMedia, dragMediaSrc, progressDragState.commitSerial);
@@ -43289,7 +43359,7 @@ var lyricTimingOffsetMap = readLyricTimingOffsetMap();
 var lyricGlobalDelaySeconds = readLyricGlobalDelaySeconds();
 var lyricTimingPopoverCloseTimer = null;
 var lyricAutomaticSyncProfile = { rate: 1, anchor: 0, offset: 0, confidence: 0, source: 'none', exact: false };
-var lyricPlaybackClockRuntime = { lastRaw: 0, lastAdjusted: 0, lastAt: 0, resetUntil: 0, reason: '' };
+var lyricPlaybackClockRuntime = { seekSerial: 0, lastRaw: 0, lastAdjusted: 0, lastAt: 0, resetUntil: 0, reason: '' };
 // 2.0.15 removes only the old configurable title-fallback wait.
 // Global lyrics delay, per-track progress correction and the 2.0.13 sync clock remain unchanged.
 try { localStorage.removeItem('shinayuu-lyric-title-fallback-wait-v1'); } catch (e) { }
@@ -43447,6 +43517,18 @@ function lyricPlaybackClockIsRunning() {
   return typeof audio !== 'undefined' && !!(audio && !audio.paused && !audio.ended);
 }
 
+// Preview, prewarming and the desktop overlay may sample different positions
+// in one frame. Those reads must not move the live playback clock.
+function lyricTimeForPosition(rawTime) {
+  var raw = Math.max(0, Number(rawTime) || 0);
+  var profile = lyricAutomaticSyncProfile || {};
+  var effectiveDelay = getLyricGlobalDelaySeconds() - getActiveLyricTimingOffsetSeconds() - (Number(profile.offset) || 0);
+  var helper = typeof window !== 'undefined' ? window.ShinaYuuLyricsSync : null;
+  return helper && typeof helper.mapPlaybackToLyricSeconds === 'function'
+    ? helper.mapPlaybackToLyricSeconds(raw, effectiveDelay, profile.rate || 1, profile.anchor || 0)
+    : Math.max(0, raw - effectiveDelay);
+}
+
 // Legacy no-drift formula: t - getLyricGlobalDelaySeconds() + getActiveLyricTimingOffsetSeconds()
 function getAdjustedLyricPlaybackTime(rawTime) {
   var raw = Math.max(0, Number(rawTime) || 0);
@@ -43457,12 +43539,7 @@ function getAdjustedLyricPlaybackTime(rawTime) {
   lyricPlaybackClockRuntime.lastRaw = raw;
   lyricPlaybackClockRuntime.lastAt = now;
 
-  var profile = lyricAutomaticSyncProfile || {};
-  var effectiveDelay = getLyricGlobalDelaySeconds() - getActiveLyricTimingOffsetSeconds() - (Number(profile.offset) || 0);
-  var helper = typeof window !== 'undefined' ? window.ShinaYuuLyricsSync : null;
-  var adjusted = helper && typeof helper.mapPlaybackToLyricSeconds === 'function'
-    ? helper.mapPlaybackToLyricSeconds(raw, effectiveDelay, profile.rate || 1, profile.anchor || 0)
-    : Math.max(0, raw - effectiveDelay);
+  var adjusted = lyricTimeForPosition(raw);
   if (!discontinuity && lyricPlaybackClockIsRunning() && adjusted + 0.18 < Number(lyricPlaybackClockRuntime.lastAdjusted || 0)) {
     adjusted = Number(lyricPlaybackClockRuntime.lastAdjusted) || adjusted;
   }
@@ -43472,7 +43549,9 @@ function getAdjustedLyricPlaybackTime(rawTime) {
 
 function onPlaybackClockDiscontinuity(seconds, reason) {
   resetLyricPlaybackClock(reason || 'clock-discontinuity', seconds);
-  if (stageLyrics) {
+  lyricPlaybackClockRuntime.seekSerial++;
+  if (typeof requestStageLyricResync === 'function') requestStageLyricResync();
+  else if (stageLyrics) {
     stageLyrics.currentIdx = -999;
     stageLyrics.currentDisplayKey = '';
   }
@@ -43587,7 +43666,9 @@ function refreshLyricTimingAfterOffsetChange() {
   // A manual correction can intentionally move lyrics backwards. Discard the
   // old adjusted time before the overlay reads it, but keep filtering raw jitter.
   lyricPlaybackClockRuntime.lastAdjusted = 0;
-  if (stageLyrics) {
+  lyricPlaybackClockRuntime.seekSerial++;
+  if (typeof requestStageLyricResync === 'function') requestStageLyricResync();
+  else if (stageLyrics) {
     stageLyrics.currentIdx = -999;
     stageLyrics.currentDisplayKey = '';
   }
@@ -56938,17 +57019,11 @@ function currentDesktopLyricSnapshot() {
   var playbackDuration = typeof getPlaybackDurationSeconds === 'function'
     ? Number(getPlaybackDurationSeconds()) || 0
     : (audio && isFinite(audio.duration) ? Number(audio.duration) : 0);
-  var playbackRunning = typeof lyricPlaybackClockIsRunning === 'function'
-    ? lyricPlaybackClockIsRunning()
-    : !!playing;
-  var t = typeof getAdjustedLyricPlaybackTime === 'function' ? getAdjustedLyricPlaybackTime(rawT) : rawT;
+  var preview = typeof getProgressDragPreviewSeconds === 'function' ? getProgressDragPreviewSeconds() : null;
+  var t = lyricTimeForPosition(preview == null ? rawT : preview);
   var lines = Array.isArray(lyricsLines) ? lyricsLines : [];
-  if (playbackRunning && lines.length) {
-    var idx = -1;
-    for (var i = 0; i < lines.length; i++) {
-      if (lines[i].t <= t + 0.05) idx = i;
-      else break;
-    }
+  if (lines.length && stageLyricPlaybackTrackAvailable()) {
+    var idx = findStageLyricIndexAtTime(t);
     if (idx >= 0) {
       var curLine = lines[idx] || { t: t, text: '' };
       var nextLine = lines[idx + 1];
@@ -56956,10 +57031,12 @@ function currentDesktopLyricSnapshot() {
       var span = Math.max(0.75, nextT - curLine.t);
       return {
         text: normalizeDesktopLyricText(curLine.text || currentLyricFallbackText()),
+        cueIndex: idx, wordTimed: lyricLineHasNativeKaraoke(curLine),
         progress: getLyricLineProgress(curLine, nextLine, t),
         progressSpan: span
       };
     }
+    if (stageLyricLinesContainRealLyrics()) return { text: '', progress: 0, progressSpan: 0, intro: true };
     var introText = normalizeDesktopLyricText(currentLyricFallbackText());
     if (introText) {
       var firstLine = lines[0];
@@ -57079,6 +57156,10 @@ function desktopLyricsPayload(forceBeatMap, includeCustomFontData) {
   var payload = {
     enabled: !!fx.desktopLyrics && !isDevelopmentLockedFx('desktopLyrics'),
     text: lyric.text,
+    cueIndex: lyric.cueIndex == null ? -1 : lyric.cueIndex,
+    seekSerial: lyricPlaybackClockRuntime.seekSerial,
+    wordTimed: !!lyric.wordTimed,
+    intro: !!lyric.intro,
     progress: lyric.progress,
     progressSpan: lyric.progressSpan,
     title: meta.title,
@@ -57404,7 +57485,7 @@ function pushDesktopLyricsState(force) {
   var colors = payload.colors || {};
   var motion = payload.motion || {};
   var payloadCustomFontId = payload.customFont ? payload.customFont.id : '';
-  var key = payload.enabled + '|' + payload.text + '|' + Math.round(payload.progress * 1000) + '|' + Math.round((payload.progressSpan || 0) * 100) + '|' + payload.playing + '|' + payload.size + '|' + payload.opacity + '|' + payload.y + '|' + payload.clickThrough + '|' + payload.cinema + '|' + payload.highlightFollow + '|' + payload.frameRate + '|' + payload.fontFamily + '|' + payloadCustomFontId + '|' + payload.fontWeight + '|' + payload.letterSpacing + '|' + payload.lineHeight + '|' + payload.lyricScale + '|' + payload.feather + '|' + payload.beatMapKey + '|' + colors.primary + '|' + colors.secondary + '|' + colors.highlight + '|' + colors.glow + '|' + motion.lyricGlow + '|' + motion.lyricGlowBeat + '|' + Math.round((motion.lyricGlowStrength || 0) * 100) + '|' + Math.round((motion.highBloom || 0) * 100) + '|' + Math.round((motion.beatGlow || 0) * 100) + '|' + Math.round((motion.beatPulse || 0) * 100) + '|' + Math.round((motion.bass || 0) * 100);
+  var key = payload.enabled + '|' + payload.seekSerial + '|' + payload.cueIndex + '|' + payload.text + '|' + Math.round(payload.progress * 1000) + '|' + Math.round((payload.progressSpan || 0) * 100) + '|' + payload.playing + '|' + payload.size + '|' + payload.opacity + '|' + payload.y + '|' + payload.clickThrough + '|' + payload.cinema + '|' + payload.highlightFollow + '|' + payload.frameRate + '|' + payload.fontFamily + '|' + payloadCustomFontId + '|' + payload.fontWeight + '|' + payload.letterSpacing + '|' + payload.lineHeight + '|' + payload.lyricScale + '|' + payload.feather + '|' + payload.beatMapKey + '|' + colors.primary + '|' + colors.secondary + '|' + colors.highlight + '|' + colors.glow + '|' + motion.lyricGlow + '|' + motion.lyricGlowBeat + '|' + Math.round((motion.lyricGlowStrength || 0) * 100) + '|' + Math.round((motion.highBloom || 0) * 100) + '|' + Math.round((motion.beatGlow || 0) * 100) + '|' + Math.round((motion.beatPulse || 0) * 100) + '|' + Math.round((motion.bass || 0) * 100);
   if (!force && key === desktopOverlayPushState.lastLyricsKey && now - desktopOverlayPushState.lyricsAt < 900) return;
   desktopOverlayPushState.lyricsAt = now;
   desktopOverlayPushState.lastLyricsKey = key;
