@@ -41,10 +41,10 @@ test('stale provider error paths are inert and manual cancellation clears AutoMi
 test('release identity is synchronized to 2.1.5', () => {
   const pkg = JSON.parse(read('package.json'));
   const lock = JSON.parse(read('package-lock.json'));
-  assert.equal(pkg.version, '2.2.4');
-  assert.equal(pkg.displayVersion, '2.2.4');
-  assert.equal(pkg.shinayuu.displayVersion, '2.2.4');
-  assert.equal(pkg.build.buildVersion, '2.2.4.0');
-  assert.equal(lock.version, '2.2.4');
-  assert.equal(lock.packages[''].version, '2.2.4');
+  assert.equal(pkg.version, '2.2.5');
+  assert.equal(pkg.displayVersion, '2.2.5');
+  assert.equal(pkg.shinayuu.displayVersion, '2.2.5');
+  assert.equal(pkg.build.buildVersion, '2.2.5.0');
+  assert.equal(lock.version, '2.2.5');
+  assert.equal(lock.packages[''].version, '2.2.5');
 });

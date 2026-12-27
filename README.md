@@ -1,4 +1,4 @@
-# ShinaYuu Music 2.2.4
+# ShinaYuu Music 2.2.5
 
 ## Spatial Home
 
@@ -11,7 +11,8 @@ Home now uses the original dashboard, playlist shelf and playback controls. The 
 ## Search, playback and lyrics
 
 - **All** shows each catalog as it responds. Use the source tabs in DIY mode for Spotify, YouTube Music or YouTube Video. Scrolling loads more results. The app reuses recently viewed results in memory.
-- **MV** switches to the YouTube video and keeps it in sync with playback. Scrubbing and AutoMix use the current track clock.
+- **MV** switches to the YouTube video and keeps it in sync with playback. When a direct stream fails, the app can switch to the embedded YouTube player for videos that allow embedding. You can also select it under **DIY → Appearance → MV**. Playback restrictions still apply.
+- Seeking moves the 3D stage and desktop lyrics to the selected cue, including the highlight within a word when the source provides word timing. Seeking back into an instrumental intro clears the previous line until the first cue. Manual timing adjustments apply to both displays.
 - Lyrics prefer timestamps from the selected recording. The app checks the artist, edition, track length and cue order before using other catalogs such as QQ Music or NetEase. A music video with a different intro needs its own captions or successful alignment. If timing cannot be verified, the app can show text without highlighting it.
 
 ## 2.2.2 video, Discord artwork and updater hotfix
@@ -70,18 +71,18 @@ npm run release:win
 Installer dự kiến:
 
 ```text
-ShinaYuu-Music-2.2.4-Setup.exe
+ShinaYuu-Music-2.2.5-Setup.exe
 ```
 
 ## Phiên bản
 
 ```text
-Package version : 2.2.4
-Display version : 2.2.4
-Build version   : 2.2.4.0
+Package version : 2.2.5
+Display version : 2.2.5
+Build version   : 2.2.5.0
 ```
 
-## Windows release 2.2.4
+## Windows release 2.2.5
 
 ### Full installer
 
@@ -92,15 +93,15 @@ npm run release:win:skip-tests
 ### Full installer + patch from the previous source
 
 ```powershell
-npm run release:win:patch -- "D:\ShinaYuu\Release-Base\ShinaYuu-Music-2.2.3-SOURCE.zip"
+npm run release:win:patch -- "D:\ShinaYuu\Release-Base\ShinaYuu-Music-2.2.4-SOURCE.zip"
 ```
 
-The installer is written to `dist\ShinaYuu-Music-2.2.4-Setup.exe`. Patch files are written to `dist\updates\` and use the `2.2.3-to-2.2.4` naming pattern.
+The installer is written to `dist\ShinaYuu-Music-2.2.5-Setup.exe`. Patch files are written to `dist\updates\` and use the `2.2.4-to-2.2.5` naming pattern.
 
 ### Patch only
 
 ```powershell
-npm run patch -- "D:\ShinaYuu\Release-Base\ShinaYuu-Music-2.2.3-SOURCE.zip"
+npm run patch -- "D:\ShinaYuu\Release-Base\ShinaYuu-Music-2.2.4-SOURCE.zip"
 ```
 
 ## Acknowledgments

@@ -1,5 +1,12 @@
 # Changelog
 
+## 2.2.5 — YouTube MV and lyric sync
+
+- Selects playable video formats, repairs partial requests and retries expired video URLs. Adds an embedded YouTube player for videos that allow it.
+- Moves the 3D stage and desktop lyrics directly to the target cue after a seek, including while paused. Highlights follow any word timestamps in the source.
+- Clears the previous lyric and its fade when seeking into the intro. The first line appears at the adjusted start time.
+- Keeps lyric previews and preloading independent of the active playback clock. A rejected seek restores the actual playback position.
+
 ## 2.2.4 — Spatial Home
 
 - Restores the original Home and stage interactions and refreshes the player, queue, search, dialogs and six DIY tabs.

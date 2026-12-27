@@ -35,7 +35,8 @@ test('real timed lyrics suppress the title intro fallback', () => {
   const stage = read('public/js/modules/02-visual/14-stage-lyrics-rendering.js');
   assert.match(stage, /function stageLyricLinesContainRealLyrics\(\)/);
   assert.match(stage, /if \(stageLyricLinesContainRealLyrics\(\)\) \{/);
-  assert.match(stage, /Keep the title fallback exclusively for genuinely lyric-less/);
+  const tick = stage.match(/function tickLyricsParticles\(\) \{[\s\S]*?\n\}/)[0];
+  assert.match(tick, /if \(newIdx < 0\) \{\s*if \(stageLyrics\.inTimedIntro \|\| stageLyricLinesContainRealLyrics\(\)\) \{\s*enterTimedLyricIntro\(\);\s*return;\s*\}[\s\S]*?currentLyricFallbackText\(\)/);
   const helper = stage.match(/function stageLyricLinesContainRealLyrics\(\) \{[\s\S]*?\n\}/);
   assert.ok(helper, 'real lyric helper was not found');
   const context = {

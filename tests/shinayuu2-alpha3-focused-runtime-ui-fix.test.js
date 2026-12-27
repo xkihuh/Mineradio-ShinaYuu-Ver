@@ -39,9 +39,25 @@ test('delayed Spotify SDK snapshots cannot overwrite a non-Spotify or superseded
 
 test('MV synchronization uses the unified playback clock and Spotify playback state', () => {
   const nativeUi = read('public/js/shinayuu-v2-native.js');
-  assert.match(nativeUi, /typeof window\.getPlaybackCurrentSeconds === 'function'/);
-  assert.match(nativeUi, /var spotifyTransport = window\.activePlaybackTransport === 'spotify'/);
-  assert.match(nativeUi, /var playbackIsRunning = spotifyTransport[\s\S]*?!!window\.playing/);
+  const clock = nativeUi.match(/function mvClock\(\) \{[\s\S]*?\n  \}/)[0];
+  const window = {
+    activePlaybackTransport: 'spotify', playing: true, getPlaybackCurrentSeconds: () => 37,
+    audio: { currentTime: 3, paused: true, ended: false, playbackRate: 1 }
+  };
+  const readClock = require('node:vm').runInNewContext('(' + clock + ')', { window });
+  assert.equal(readClock().seconds, 37);
+  assert.equal(readClock().running, true);
+  window.playing = false;
+  assert.equal(readClock().running, false);
+  window.activePlaybackTransport = 'html-audio';
+  delete window.getPlaybackCurrentSeconds;
+  window.audio.paused = false;
+  assert.equal(readClock().seconds, 3);
+  assert.equal(readClock().running, true);
+  window.shinayuuAutoMixHandoffClock = {active: true, media: {currentTime: 5, paused:true, playbackRate: 1.2}};
+  assert.equal(readClock().seconds, 5);
+  assert.equal(readClock().running, false);
+  assert.equal(readClock().rate, 1.2);
   assert.match(nativeUi, /document\.addEventListener\('visibilitychange',[\s\S]*?syncMvPlayback\(true\)/);
 });
 
