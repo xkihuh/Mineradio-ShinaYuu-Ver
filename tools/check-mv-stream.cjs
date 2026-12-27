@@ -1,0 +1,148 @@
+'use strict';
+// Offline integration. The production renderer, format selector, token store and
+// proxy run together. Only the upstream provider and embed are test doubles.
+const assert = require('node:assert/strict');
+const fs = require('node:fs'), os = require('node:os'), http = require('node:http');
+const path = require('node:path'), vm = require('node:vm');
+const { createRequire } = require('node:module');
+const { execFileSync } = require('node:child_process');
+const { once } = require('node:events');
+const { chromium } = require('playwright');
+const data = fs.mkdtempSync(path.join(os.tmpdir(), 'mv-e2e-'));
+process.env.SHINAYUU_DATA_DIR = data;
+process.env.PORT = '0';
+process.env.HOST = '127.0.0.1';
+let browser, app, upstream;
+async function run() {
+  const file = path.join(data, 'test.webm');
+  execFileSync('ffmpeg', ['-v','error','-f','lavfi','-i','testsrc2=size=320x180:rate=15',
+    '-t','28','-g','15','-c:v','libvpx','-deadline','realtime','-an',file]);
+  const bytes = fs.readFileSync(file);
+  const ranges = [];
+  upstream = http.createServer((req, res) => {
+    const range = /^bytes=(\d+)-(\d*)$/.exec(req.headers.range || '');
+    if (req.headers.range && !range) return res.writeHead(416).end();
+    const start = range ? Number(range[1]) : 0;
+    const end = Math.min(Number(range?.[2] || bytes.length-1), bytes.length-1);
+    ranges.push(req.headers.range);
+    if (range) res.setHeader('Content-Range', 'bytes ' + start + '-' + end + '/' + bytes.length);
+    res.writeHead(range ? 206 : 200, { 'Content-Type':'video/webm', 'Content-Length':end-start+1, 'Accept-Ranges':'bytes' });
+    res.end(bytes.subarray(start,end+1));
+  });
+  upstream.listen(0,'127.0.0.1');
+  await once(upstream,'listening');
+  const providerPath = require.resolve('../music-providers');
+  const ctx = vm.createContext({
+    __dirname:path.dirname(providerPath), module:{exports:{}}, require:createRequire(providerPath),
+    process: { env:{}, versions:{}, platform:'win32' }, URLSearchParams, URL, Buffer, structuredClone, setTimeout, clearTimeout,
+    fetch: async () => { throw Error('Unexpected external request'); },
+  });
+  vm.runInContext(fs.readFileSync(providerPath, 'utf8'), ctx);
+  ctx.findNodeRuntime = () => '';
+  ctx.prepareYouTubeEngine = async () => ({ executable:'dummy' });
+  ctx.youtubeBrowserCookieBundle = async () => ({});
+  ctx.ytDlpBrowserCookieSources = () => [];
+  ctx.runChild = async (_,args) => {
+    if (args.some(arg => arg.includes('embedtest01'))) throw Error('offline');
+    const format = { format_id:'243', ext:'webm', vcodec:'vp9', acodec:'none', width:320, height:180, fps:15,
+      protocol:'http', url:'http://127.0.0.1:'+upstream.address().port+'/film', http_headers:{range:'bytes=1-3'} };
+    return { stdout: JSON.stringify({formats:[{...format,protocol:'m3u8_native',height:2160,url:'https://invalid.test/manifest.m3u8'},format]}) };
+  };
+  ctx.getYouTubeClient = async () => { throw Error('offline'); };
+  const providers = require('../music-providers');
+  for (const fn of ['getYouTubeStreamDescriptor','refreshYouTubeStreamDescriptor','resolveYouTubeVideoBackground']) providers[fn] = ctx.module.exports[fn];
+  providers.prepareYouTubeEngine = async () => ({engine:'fixture'});
+  app = require('../server');
+  await once(app,'listening');
+  const base = 'http://127.0.0.1:'+app.address().port;
+  browser = await chromium.launch({executablePath:process.env.CHROMIUM_PATH,
+    args:process.env.GL ? ['--enable-unsafe-swiftshader','--use-angle=swiftshader'] : ['--disable-webgl']});
+  const page = await browser.newPage({viewport:{width:1180,height:680}});
+  const errors = [], embeds = [];
+  page.setDefaultTimeout(18000);
+  page.on('pageerror', err => errors.push(err.message));
+  await page.route('**/*', route => {
+    const url = new URL(route.request().url());
+    if (url.origin === base && (!url.pathname.startsWith('/api/') ||
+        ['/api/media','/api/youtube-video/song/video'].includes(url.pathname))) return route.continue();
+    if (url.origin === 'https://www.youtube.com' && url.pathname.startsWith('/embed/')) {
+      embeds.push(url.pathname);
+      return route.fulfill({contentType:'text/html',body:`<!doctype html><script>
+        window.cmds=[];
+        addEventListener('message', e=>{
+          if (e.origin !== '${base}') return;
+          const m=JSON.parse(e.data);
+          function emit(event, info) { e.source.postMessage(JSON.stringify({event,info}),e.origin); }
+          if (m.event==='listening') emit('onReady');
+          if (m.event!=='command') return;
+          cmds.push(m);
+          if (m.func==='playVideo') emit('onStateChange',1);
+          if (m.func==='pauseVideo') emit('onStateChange',2);
+        });
+        </script>`});
+    }
+    return route.fulfill({json:{}});
+  });
+  await page.addInitScript(()=>{
+    if (window.top !== window) return;
+    localStorage.setItem('mineradio-startup-fast-skip-v1','1');
+    localStorage.setItem('mineradio-visual-guide-seen-v2','1');
+    window.desktopWindow={isDesktop:true,onStateChange(){}};
+  });
+  await page.goto(base+'/', {waitUntil:'domcontentloaded',timeout:60000});
+  await page.waitForSelector('#shinayuu-mv-toggle',{state:'attached'});
+  await page.evaluate(()=>{
+    window.runLoginGuideParticles=window.showLoginModal=()=>{};
+    window.audio=Object.assign(new EventTarget(),{paused:false,currentTime:5,playbackRate:1});
+    window.getPlaybackCurrentSeconds=()=>audio.currentTime;
+    window.selectVideo=id=>{
+      playQueue=[{type:'qq',provider:'qq',source:'qq',realProvider:'youtube',youtubeSourceType:'video',
+        youtubeSurface:'video',youtubeId:id,videoId:id,id,mid:id,name:'Silent clip',artist:'Fixture'}];
+      currentIdx=0;
+      document.dispatchEvent(new Event('shinayuu-track-change'));
+    };
+    selectVideo('videotest01');
+    applyDiyMode(true,{save:false}); toggleFxPanel(true);
+  });
+  await page.locator('#fx-console-tab-interface').click();
+  await page.locator('#shinayuu-mv-toggle').click();
+  await page.waitForFunction(()=>{
+    const v=document.querySelector('#shinayuu-mv-background');
+    return document.body.classList.contains('shinayuu-mv-active') && v.videoWidth===320 &&
+      !v.paused && v.muted && v.currentTime>=5 && getComputedStyle(v).opacity==='1';
+  });
+  assert(ranges.some(r=>r==='bytes=0-'));
+  assert.equal(embeds.length,0);
+  await page.evaluate(()=>{
+    audio.paused=true;audio.currentTime=1.5;audio.dispatchEvent(new Event('seeked'));
+  });
+  await page.waitForFunction(()=>{
+    const v=document.querySelector('#shinayuu-mv-background');
+    return !v.seeking && v.paused && Math.abs(v.currentTime-1.5)<0.1;
+  });
+  // The media clock can seek before the compositor paints the new frame.
+  await page.waitForTimeout(400);
+  const before=await page.screenshot();
+  await page.locator('#shinayuu-mv-background').evaluate(v=>v.style.display='none');
+  const after=await page.screenshot();
+  assert(!before.equals(after));
+  await page.locator('#shinayuu-mv-background').evaluate(v=>v.style.display='');
+  if(process.env.MV_PREVIEW) await page.screenshot({path:process.env.MV_PREVIEW});
+  console.log('MV rendered, muted, decoded through token proxy and rewound to 1.5s');
+  await page.evaluate(()=>{ audio.paused=false; selectVideo('embedtest01'); });
+  await page.waitForSelector('body.shinayuu-mv-embedded #shinayuu-mv-embed');
+  assert.deepEqual(embeds,['/embed/embedtest01']);
+  const frame = page.frames().find(f=>f.url().includes('/embed/'));
+  assert(await frame.evaluate(()=>cmds.some(m=>m.func==='mute')));
+  await page.evaluate(()=>{ audio.currentTime=0.25; audio.dispatchEvent(new Event('seeked')); });
+  await frame.waitForFunction(()=>cmds.some(m=>m.func==='seekTo'&&m.args[0]===0.25));
+  await page.locator('#shinayuu-mv-toggle').click();
+  assert.equal(await page.locator('#shinayuu-mv-embed').count(),0);
+  assert.deepEqual(errors,[]);
+  console.log('Embed fallback, clock and teardown verified with a simulated cross-origin YouTube frame');
+}
+run().catch(err=>{console.error(err);process.exitCode=1;}).finally(async()=>{
+  await browser?.close();
+  for(const server of [app,upstream]){server?.closeAllConnections();server?.close();}
+  fs.rmSync(data,{recursive:true,force:true});
+});

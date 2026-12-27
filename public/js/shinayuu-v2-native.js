@@ -14,7 +14,10 @@
   };
   var copy = {
     vi: {
-      mvWait: 'Hãy phát một bài YouTube Music hoặc YouTube Video để xem MV.', mvLoading: 'Đang tải video…', mvReady: 'Đang hiển thị video của bài hiện tại.', mvFailed: 'Video không khả dụng. Tắt rồi bật MV để thử lại.',
+      mvWait: 'Hãy phát một bài YouTube Music hoặc YouTube Video để xem MV.', mvLoading: 'Đang tải video…', mvReady: 'Đang hiển thị video của bài hiện tại.', mvFailed: 'Video không khả dụng trong ứng dụng.',
+      mvCompat: 'Đang thử định dạng video khác…', mvEmbedding: 'Đang mở trình phát YouTube…',
+      mvEmbedded: 'Đang dùng trình phát YouTube. Chất lượng do YouTube chọn.',
+      mvRetry: 'Thử lại', mvPlayer: 'Dùng trình phát YouTube', mvOpen: 'Mở YouTube ↗',
       localLibrary: 'Thư viện nhạc trên máy', addLocal: 'Thêm thư mục / file nén', refresh: 'Quét lại', sources: 'Nguồn nhạc', tracks: 'Bài hát', noTracks: 'Chưa có bài hát cục bộ.',
       localHint: 'Theo dõi thư mục nhạc hoặc nhập ZIP / RAR / 7Z. Thư viện được giữ lại sau khi mở lại ứng dụng.',
       mediaLibrary: 'Thư viện nền đa phương tiện', chooseMedia: 'Chọn thư mục ảnh / video', changeFolder: 'Đổi thư mục', all: 'Tất cả', images: 'Ảnh', videos: 'Video', noMedia: 'Chưa có ảnh hoặc video.', apply: 'Áp dụng',
@@ -27,7 +30,10 @@
       runtime: 'ShinaYuu Music 2.0', tools: 'Tính năng ShinaYuu', localCount: '{n} bài cục bộ', mediaCount: '{n} tệp nền', mediaApplied: 'Đã áp dụng nền đa phương tiện.', mediaMissing: 'Không thể mở tệp nền này.', updateUnknown: 'Chưa kiểm tra', updateNotConfigured: 'Chưa cấu hình nguồn cập nhật'
     },
     en: {
-      mvWait: 'Play a YouTube Music track or YouTube video to see its MV.', mvLoading: 'Loading video…', mvReady: 'Showing the video for this track.', mvFailed: 'Video unavailable. Switch MV off and on to retry.',
+      mvWait: 'Play a YouTube Music track or YouTube video to see its MV.', mvLoading: 'Loading video…', mvReady: 'Showing the video for this track.', mvFailed: 'Video unavailable in the app.',
+      mvCompat: 'Trying another video format…', mvEmbedding: 'Opening the YouTube player…',
+      mvEmbedded: 'Using the YouTube player with automatic video quality.',
+      mvRetry: 'Retry', mvPlayer: 'Use YouTube player', mvOpen: 'Open YouTube ↗',
       localLibrary: 'Local music library', addLocal: 'Add folder / archive', refresh: 'Rescan', sources: 'Sources', tracks: 'Tracks', noTracks: 'No local tracks yet.',
       localHint: 'Watch music folders or import ZIP / RAR / 7Z archives. The library persists after restart.',
       mediaLibrary: 'Background media library', chooseMedia: 'Choose image / video folder', changeFolder: 'Change folder', all: 'All', images: 'Images', videos: 'Videos', noMedia: 'No images or videos found.', apply: 'Apply',
@@ -86,7 +92,14 @@
     style.id = 'shinayuu-v2-native-style';
     style.textContent = [
       '#shinayuu-mv-background{position:fixed;inset:0;width:100%;height:100%;z-index:0;object-fit:cover;object-position:center;opacity:0;visibility:hidden;background:#000;pointer-events:none;transition:opacity .28s ease,visibility .28s ease}',
-      'body.shinayuu-mv-active #shinayuu-mv-background{opacity:1;visibility:visible}',
+      'body.shinayuu-mv-active:not(.shinayuu-mv-embedded) #shinayuu-mv-background{opacity:1;visibility:visible}',
+      '#shinayuu-mv-embed{position:fixed;inset:0;width:100%;height:100%;border:0;z-index:0;pointer-events:none;opacity:0;transition:opacity .25s ease}',
+      'body.shinayuu-mv-embedded #shinayuu-mv-embed{opacity:1}',
+      'body.shinayuu-mv-active #album-bg,body.shinayuu-mv-active #album-bg-next,body.shinayuu-mv-active #sy-night{opacity:0!important}',
+      'body.shinayuu-mv-active:not(.render-deep-sleep) #canvas-container{opacity:.46!important}',
+      '#shinayuu-mv-recovery{display:flex;align-items:center;justify-content:flex-start;flex-wrap:wrap;gap:8px;grid-column:1/-1}',
+      '#shinayuu-mv-recovery[hidden],#shinayuu-mv-recovery [hidden]{display:none!important}',
+      '#shinayuu-mv-recovery a{font-size:12px;color:#bcdfff}',
       'body.shinayuu-mv-active[data-shinayuu-mv-mode="fit"] #shinayuu-mv-background{object-fit:contain}',
       'body.shinayuu-mv-active[data-shinayuu-mv-mode="original"] #shinayuu-mv-background{width:auto;height:auto;max-width:100%;max-height:100%;inset:0;margin:auto;object-fit:contain}',
       'body.shinayuu-mv-active #custom-bg-video{opacity:0!important}',
@@ -422,16 +435,35 @@
     state.mv.status = key;
     var hint = byId('shinayuu-mv-hint');
     if (hint && hint.textContent !== t(key)) hint.textContent = t(key);
+    var recovery = byId('shinayuu-mv-recovery');
+    if (!recovery) return;
+    var id = videoIdForSong(currentSong());
+    var canEmbed = /^[a-zA-Z0-9_-]{11}$/.test(id);
+    var retry = byId('shinayuu-mv-retry'), embed = byId('shinayuu-mv-use-player'), link = byId('shinayuu-mv-open');
+    recovery.hidden = !state.mv.enabled || !id;
+    retry.hidden = key !== 'mvFailed' && key !== 'mvEmbedded';
+    retry.textContent = t('mvRetry');
+    embed.hidden = !canEmbed || key === 'mvEmbedded' || key === 'mvEmbedding' || key === 'mvFailed';
+    embed.textContent = t('mvPlayer');
+    link.hidden = !canEmbed || key !== 'mvFailed';
+    link.textContent = t('mvOpen');
+    if (!link.hidden) link.href = 'https://www.youtube.com/watch?v=' + id;
+    else link.removeAttribute('href');
+    if (embed.hidden && retry.hidden && link.hidden) recovery.hidden = true;
   }
   function stopMvVideo() {
     if (state.mv.cancel) state.mv.cancel.abort();
     state.mv.cancel = null;
     state.mv.requestToken += 1;
     state.mv.currentKey = '';
+    clearDirectMv();
+  }
+  function clearDirectMv() {
     document.body.classList.remove('shinayuu-mv-active');
     var video = ensureMvVideo();
     if (!video) return;
     video.onerror = null;
+    delete video.dataset.videoId;
     if (!video.hasAttribute('src')) return;
     try { video.pause(); } catch (_) {}
     video.removeAttribute('src');
@@ -443,8 +475,18 @@
     var cached = state.mv.descriptorCache[key];
     if (!refresh && cached && Date.now() - cached.at < 8 * 60 * 1000) return cached.value;
     var url = '/api/youtube-video/song/video?id=' + encodeURIComponent(videoId) + '&quality=' + encodeURIComponent(state.mv.quality) + (refresh ? '&refresh=1' : '') + (compatibility ? '&compat=1' : '');
-    var response = await fetch(url, { signal: AbortSignal.any([signal, AbortSignal.timeout(25000)]) });
-    var data = await response.json();
+    var request = new AbortController();
+    function abort() { request.abort(); }
+    if (signal.aborted) throw new Error('MV_CANCELLED');
+    signal.addEventListener('abort', abort, { once: true });
+    var timeout = setTimeout(abort, 25000);
+    try {
+      var response = await fetch(url, { signal: request.signal });
+      var data = await response.json();
+    } finally {
+      clearTimeout(timeout);
+      signal.removeEventListener('abort', abort);
+    }
     if (signal.aborted || !response.ok || !data || data.playable === false || !(data.proxyUrl || data.url)) throw new Error(data && (data.message || data.error) || 'MV_UNAVAILABLE');
     var entries = Object.keys(state.mv.descriptorCache);
     if (entries.length >= 24) delete state.mv.descriptorCache[entries[0]];
@@ -466,20 +508,131 @@
         video.removeEventListener('loadeddata', ready);
         video.removeEventListener('error', fail);
       }
-      function ready() { cleanup(); resolve(); }
+      function ready() {
+        if (!video.videoWidth || !video.videoHeight || video.readyState < 2) return fail();
+        cleanup();
+        resolve();
+      }
       function fail() { cleanup(); reject(new Error('MV_FRAME_UNAVAILABLE')); }
       if (signal.aborted) return fail();
       signal.addEventListener('abort', fail, { once: true });
       video.addEventListener('loadeddata', ready, { once: true });
       video.addEventListener('error', fail, { once: true });
+      video.muted = true;
       video.src = src;
       video.load();
     });
   }
-  function updateMvForCurrentTrack(force) {
+  function mvClock() {
+    var handoff = window.shinayuuAutoMixHandoffClock;
+    var player = handoff && handoff.active && handoff.media ? handoff.media : window.audio;
+    var seconds = typeof window.getPlaybackCurrentSeconds === 'function'
+      ? Number(window.getPlaybackCurrentSeconds()) : Number(player && player.currentTime);
+    return {
+      seconds: Number.isFinite(seconds) ? Math.max(0, seconds) : 0,
+      running: window.activePlaybackTransport === 'spotify' ? !!window.playing :
+        !!player && !player.paused && !player.ended,
+      rate: Number(player && player.playbackRate) || 1
+    };
+  }
+  // Use YouTube's separate cross-origin player when the raw stream is not
+  // available. Never inject provider scripts into the desktop document.
+  function startEmbeddedMv(videoId, signal, failed) {
+    if (!/^[a-zA-Z0-9_-]{11}$/.test(videoId)) return failed();
+    var origin = 'https://www.youtube.com';
+    var url = new URL('/embed/' + videoId, origin);
+    url.search = new URLSearchParams({
+      enablejsapi: '1', origin: location.origin, playsinline: '1', mute: '1',
+      start: String(Math.floor(mvClock().seconds)), rel: '0'
+    });
+    var frame = document.createElement('iframe');
+    frame.id = 'shinayuu-mv-embed';
+    frame.title = 'YouTube';
+    frame.dataset.videoId = videoId;
+    frame.allow = 'autoplay; encrypted-media; fullscreen';
+    frame.referrerPolicy = 'strict-origin-when-cross-origin';
+    frame.tabIndex = -1;
+    var ready = false, playing = false, lastTime = null, rate = 1;
+    var lastSeek = -Infinity, lastCommand = -Infinity, shown = false;
+    function active() {
+      return !signal.aborted && videoId === videoIdForSong(currentSong()) && frame.isConnected;
+    }
+    function send(event, func, args) {
+      if (!active() || !frame.contentWindow) return;
+      frame.contentWindow.postMessage(JSON.stringify({ event: event, id: frame.id, func: func, args: args || [] }), origin);
+    }
+    function command(func, args) { send('command', func, args); }
+    function listen() { if (!ready) send('listening'); }
+    function sync(force) {
+      if (!active() || !ready) return;
+      var clock = mvClock();
+      var now = performance.now();
+      if (force || (lastTime !== null && Math.abs(lastTime - clock.seconds) > 1.5 && now - lastSeek > 4000)) {
+        lastSeek = now;
+        if (clock.seconds > 0 || lastTime !== null) command('seekTo', [clock.seconds, true]);
+      }
+      if (rate !== clock.rate) {
+        rate = clock.rate;
+        command('setPlaybackRate', [rate]);
+      }
+      if (force || (clock.running !== playing && now - lastCommand > 1800)) {
+        lastCommand = now;
+        command('mute');
+        command(clock.running ? 'playVideo' : 'pauseVideo');
+      }
+    }
+    function receive(event) {
+      if (event.origin !== origin || event.source !== frame.contentWindow || !active()) return;
+      var data;
+      try { data = typeof event.data === 'string' ? JSON.parse(event.data) : event.data; } catch (_) { return; }
+      if (!data || typeof data !== 'object') return;
+      if (data.event === 'onError' || data.event === 'onAutoplayBlocked') return failed();
+      var info = data.info || {};
+      if (!ready && (data.event === 'onReady' || data.event === 'initialDelivery')) {
+        ready = true;
+        clearInterval(handshake);
+        command('addEventListener', ['onStateChange']);
+        command('addEventListener', ['onError']);
+        command('addEventListener', ['onAutoplayBlocked']);
+        bindMvClock();
+        sync(true);
+      }
+      if (!ready) return;
+      if (Number.isFinite(info.currentTime)) lastTime = info.currentTime;
+      var status = data.event === 'onStateChange' ? data.info : info.playerState;
+      if (status === 1 || status === 2 || status === 0) playing = status === 1;
+      if (info.muted === false) command('mute');
+      if (!shown && (playing || (!mvClock().running && (status === 2 || status === 5)))) {
+        shown = true;
+        clearTimeout(deadline);
+        document.body.classList.add('shinayuu-mv-active', 'shinayuu-mv-embedded');
+        showMvStatus('mvEmbedded');
+      }
+    }
+    function dispose() {
+      clearTimeout(deadline);
+      clearInterval(handshake);
+      window.removeEventListener('message', receive);
+      frame.onload = frame.onerror = null;
+      frame.remove();
+      state.mv.embedSync = null;
+      document.body.classList.remove('shinayuu-mv-embedded');
+    }
+    showMvStatus('mvEmbedding');
+    state.mv.embedSync = sync;
+    window.addEventListener('message', receive);
+    signal.addEventListener('abort', dispose, { once: true });
+    frame.onload = listen;
+    frame.onerror = failed;
+    var handshake = setInterval(listen, 400);
+    var deadline = setTimeout(failed, 15000);
+    frame.src = url.href;
+    var stage = byId('canvas-container');
+    stage.parentNode.insertBefore(frame, stage);
+  }
+  function updateMvForCurrentTrack(force, embedOnly) {
     if (!state.mv.enabled) return;
-    var song = currentSong();
-    var videoId = videoIdForSong(song);
+    var videoId = videoIdForSong(currentSong());
     if (!videoId) {
       if (state.mv.currentKey) stopMvVideo();
       if (state.mv.status !== 'mvWait') showMvStatus('mvWait');
@@ -499,35 +652,48 @@
     function fail() {
       if (!current()) return;
       stopMvVideo();
-      state.mv.currentKey = key; // do not hammer the provider on every clock tick
-      delete state.mv.descriptorCache[key];
+      state.mv.currentKey = key;
       showMvStatus('mvFailed');
       toast(t('mvFailed'));
     }
+    function usePlayer() {
+      if (!current()) return;
+      clearDirectMv();
+      startEmbeddedMv(videoId, controller.signal, fail);
+    }
     async function attempt(compat) {
       if (!video) return fail();
-      video.onerror = null;
-      document.body.classList.remove('shinayuu-mv-active');
-      showMvStatus('mvLoading');
+      clearDirectMv();
+      showMvStatus(compat ? 'mvCompat' : 'mvLoading');
+      var descriptor;
+      var recovering = false;
+      function recover() {
+        if (!current() || recovering) return;
+        recovering = true;
+        delete state.mv.descriptorCache[key + (compat ? '|compat' : '')];
+        // A failed resolver already tried both sources. Only request an
+        // alternate codec when the browser actually received a stream.
+        if (compat || !descriptor) return usePlayer();
+        return attempt(true);
+      }
       try {
-        var descriptor = await fetchMvDescriptor(videoId, compat, compat, controller.signal);
+        descriptor = await fetchMvDescriptor(videoId, compat, compat, controller.signal);
         if (!current()) return;
         video.dataset.videoId = videoId;
         video.dataset.compatibility = compat ? '1' : '0';
         await loadMvFrame(video, descriptor.proxyUrl || descriptor.url, controller.signal);
         if (!current()) return;
-        video.onerror = function () {
-          if (!current()) return;
-          if (compat) fail(); else attempt(true);
-        };
+        video.onerror = recover;
+        state.mv.lastFrameAt = performance.now();
+        state.mv.lastFrameTime = video.currentTime;
         document.body.classList.add('shinayuu-mv-active');
         showMvStatus('mvReady');
         syncMvPlayback(true);
       } catch (_) {
-        if (!current()) return;
-        if (compat) fail(); else return attempt(true);
+        return recover();
       }
     }
+    if (embedOnly) return usePlayer();
     return attempt(false);
   }
   var mvPlayer;
@@ -541,35 +707,39 @@
     mvPlayer = window.audio;
   }
   function syncMvEvent(event) {
-    if (state.mv.enabled) syncMvPlayback(event.type === 'seeked');
+    if (state.mv.enabled) syncMvPlayback(event.type === 'seeked' || event.type === 'play' || event.type === 'pause');
   }
   function syncMvPlayback(force) {
-    if (!state.mv.enabled || state.mv.status !== 'mvReady') return;
+    if (!state.mv.enabled) return;
+    if (state.mv.embedSync) {
+      bindMvClock();
+      return state.mv.embedSync(force);
+    }
+    if (state.mv.status !== 'mvReady') return;
     bindMvClock();
     var video = ensureMvVideo();
-    var player = window.audio;
-    if (!video || video.dataset.videoId !== videoIdForSong(currentSong())) return;
-    if (!video || !player || !video.src || video.readyState < 1) return;
-    // Spotify Premium is rendered by the Web Playback SDK, not by window.audio.
-    // Using audio.currentTime/audio.paused here made the MV stop while Spotify
-    // kept playing, especially after the Electron window became occluded.
-    var target = typeof window.getPlaybackCurrentSeconds === 'function'
-      ? Number(window.getPlaybackCurrentSeconds() || 0)
-      : Number(player.currentTime || 0);
-    var spotifyTransport = window.activePlaybackTransport === 'spotify';
-    var playbackIsRunning = spotifyTransport
-      ? !!window.playing
-      : !(player.paused || player.ended);
-    if (Number.isFinite(player.playbackRate) && player.playbackRate > 0 && player.playbackRate !== video.playbackRate) {
-      video.playbackRate = player.playbackRate;
+    if (!video || !video.src || video.dataset.videoId !== videoIdForSong(currentSong())) return;
+    var clock = mvClock();
+    var now = performance.now();
+    if (!clock.running || force || (!video.seeking && video.readyState >= 2 && video.currentTime !== state.mv.lastFrameTime)) {
+      state.mv.lastFrameTime = video.currentTime;
+      state.mv.lastFrameAt = now;
+    } else if (now - state.mv.lastFrameAt > 9000 && !document.hidden && video.onerror) {
+      return video.onerror();
     }
-    var drift = Math.abs(Number(video.currentTime || 0) - target);
-    if (force || drift > 0.42) {
-      try { video.currentTime = Math.max(0, Math.min(target, isFinite(video.duration) ? video.duration - 0.05 : target)); } catch (_) {}
+    if (video.readyState < 1) return;
+    if (clock.rate > 0 && video.playbackRate !== clock.rate) video.playbackRate = clock.rate;
+    // Repeated seeks while buffering can prevent the decoder from ever
+    // reaching the requested frame, particularly on long GOPs and 4K media.
+    var target = clock.seconds;
+    if (Number.isFinite(video.duration)) target = Math.min(target, Math.max(0, video.duration - 0.05));
+    var drift = Math.abs(video.currentTime - target);
+    if ((force && drift > 0.06) || (!video.seeking && video.readyState >= 2 && drift > 0.55)) {
+      try { video.currentTime = target; } catch (_) {}
     }
-    if (!playbackIsRunning) {
+    if (!clock.running) {
       if (!video.paused) video.pause();
-    } else if (video.paused) {
+    } else if (video.paused && !video.ended) {
       var onError = video.onerror;
       video.play().catch(function (err) {
         if (err.name !== 'AbortError' && onError && video.onerror === onError) onError();
@@ -1026,7 +1196,10 @@
       mvRow.className = 'lyric-color-row image-pick-row shinayuu-native-row';
       mvRow.id = 'shinayuu-mv-row';
       mvRow.innerHTML = '<button type="button" id="shinayuu-mv-mark" class="shinayuu-native-mark" aria-labelledby="shinayuu-mv-label">MV</button><div class="fx-color-row-label"><span id="shinayuu-mv-label">' + escapeHtml(t('mvBackground')) + '</span><small id="shinayuu-mv-hint" aria-live="polite">' + escapeHtml(t('mvHint')) + '</small></div><div class="shinayuu-native-row-actions"><button class="fx-mini-btn ghost" id="shinayuu-mv-toggle" type="button"></button><button class="fx-mini-btn ghost" data-shinayuu-mv-quality="fhd" type="button">FHD</button><button class="fx-mini-btn ghost" data-shinayuu-mv-quality="2k" type="button">2K</button><button class="fx-mini-btn ghost" data-shinayuu-mv-quality="4k" type="button">4K</button><button class="fx-mini-btn ghost" data-shinayuu-mv-quality="max" type="button">MAX</button><button class="fx-mini-btn ghost" data-shinayuu-mv-mode="full" type="button">Fill</button><button class="fx-mini-btn ghost" data-shinayuu-mv-mode="fit" type="button">Fit</button><button class="fx-mini-btn ghost" data-shinayuu-mv-mode="original" type="button">1:1</button></div>';
+      mvRow.insertAdjacentHTML('beforeend', '<div id="shinayuu-mv-recovery" hidden><button type="button" class="fx-mini-btn ghost" id="shinayuu-mv-use-player"></button><button type="button" class="fx-mini-btn ghost" id="shinayuu-mv-retry"></button><a id="shinayuu-mv-open" target="_blank" rel="noopener noreferrer"></a></div>');
       bgRow.insertAdjacentElement('afterend', mvRow);
+      byId('shinayuu-mv-use-player').onclick = function () { updateMvForCurrentTrack(true, true); };
+      byId('shinayuu-mv-retry').onclick = function () { updateMvForCurrentTrack(true); };
       byId('shinayuu-mv-mark').onclick = byId('shinayuu-mv-toggle').onclick = function () { setMvEnabled(!state.mv.enabled); };
       Array.prototype.forEach.call(mvRow.querySelectorAll('[data-shinayuu-mv-quality]'), function (button) { button.onclick = function () { setMvQuality(button.getAttribute('data-shinayuu-mv-quality')); }; });
       Array.prototype.forEach.call(mvRow.querySelectorAll('[data-shinayuu-mv-mode]'), function (button) { button.onclick = function () { setMvMode(button.getAttribute('data-shinayuu-mv-mode')); }; });

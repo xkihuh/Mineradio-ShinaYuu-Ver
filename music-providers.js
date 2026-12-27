@@ -1533,7 +1533,8 @@ function cacheYouTubeVideoDescriptor(videoId, quality, descriptor, options = {})
 function cachedYouTubeVideoDescriptor(videoId, quality, options = {}) {
   const key = youtubeVideoDescriptorKey(videoId, quality, options);
   const cached = youtubeVideoDescriptorCache.get(key);
-  if (!cached || Date.now() - Number(cached.at || 0) > YOUTUBE_VIDEO_DESCRIPTOR_TTL) {
+  if (!cached || Date.now() - Number(cached.at || 0) > YOUTUBE_VIDEO_DESCRIPTOR_TTL ||
+      !isDirectVideoUrl(cached.descriptor.url)) {
     if (cached) youtubeVideoDescriptorCache.delete(key);
     return null;
   }
@@ -1565,6 +1566,17 @@ function getYouTubeStreamDescriptor(token) {
   const item = youtubeStreamTokens.get(String(token || ''));
   if (!item) return null;
   return { ...item };
+}
+
+// A media element keeps its original /api/media token on subsequent seeks.
+// After an upstream URL is refreshed, preserve that token and its original TTL.
+function refreshYouTubeStreamDescriptor(token, descriptor) {
+  const previous = getYouTubeStreamDescriptor(token);
+  if (!previous || !descriptor || previous.mediaKind !== 'video' || descriptor.mediaKind !== 'video' ||
+      !previous.videoId || previous.videoId !== descriptor.videoId || !isDirectVideoUrl(descriptor.url)) return null;
+  const updated = { ...descriptor, expiresAt: previous.expiresAt };
+  youtubeStreamTokens.set(String(token), updated);
+  return { ...updated };
 }
 
 function sha256File(file) {
@@ -1800,19 +1812,23 @@ async function runYtDlpWithAuthRecovery(engine, args, options = {}) {
   const purpose = String(options.purpose || 'audio').toLowerCase();
   const runOptions = { ...options };
   delete runOptions.purpose;
+  delete runOptions.deadlineAt;
   const strategies = ytDlpAuthStrategies(cookieBundle, purpose);
   const tried = [];
   let lastError = null;
   for (let index = 0; index < strategies.length; index += 1) {
     const strategy = strategies[index];
     if (index > 0 && lastError && !ytDlpClientFallbackError(lastError)) break;
+    // MV has a single wall-clock budget across all attempts. Leave time
+    // for the independent playback provider before the renderer gives up.
+    const remaining = options.deadlineAt ? options.deadlineAt - Date.now() : Infinity;
+    if (remaining <= 0) break;
     tried.push(strategy.key);
     try {
       const result = await runChild(engine.executable, insertYtDlpStrategyArgs(args, strategy.args), {
         ...runOptions,
-        timeoutMs: strategy.key.startsWith('browser:')
-          ? Math.min(Number(options.timeoutMs || 70000), 42000)
-          : Number(options.timeoutMs || 70000),
+        timeoutMs: Math.min(remaining, Number(options.timeoutMs || 70000),
+          strategy.key.startsWith('browser:') ? 42000 : Infinity),
       });
       youtubeYtDlpAuthFailures.delete(strategy.key);
       youtubeYtDlpAuthPreference = { key: strategy.key, expiresAt: Date.now() + 30 * 60 * 1000 };
@@ -2324,27 +2340,37 @@ function youtubeBackgroundVideoFormat(quality, options = {}) {
   ].join('/');
 }
 
-function youtubeCachedVideoDescriptor(info, videoId, quality, options = {}) {
-  const formats = Array.isArray(info && info.formats) ? info.formats : [];
-  if (!formats.length) return null;
-  const { height: maxHeight, fps: maxFps } = youtubeBackgroundVideoLimits(quality);
-  const compatibility = !!(options && options.compatibility);
-  let rows = formats.filter((format) => {
-    if (!format || !String(format.url || '').trim()) return false;
-    const vcodec = String(format.vcodec || '').toLowerCase();
-    if (!vcodec || vcodec === 'none') return false;
-    const protocol = String(format.protocol || '').toLowerCase();
-    if (/m3u8|dash/.test(protocol) && !/^https?/.test(protocol)) return false;
-    return true;
-  });
-  if (compatibility) {
-    const compatibleRows = rows.filter((format) => {
-      const ext = String(format.ext || '').toLowerCase();
-      const vcodec = String(format.vcodec || '').toLowerCase();
-      return ext === 'mp4' && /^(avc1|h264)/.test(vcodec);
-    });
-    if (compatibleRows.length) rows = compatibleRows;
-  }
+// The local media proxy forwards a single byte-range resource. Neither a
+// manifest nor its fragments can be consumed by the HTML video element as MP4.
+function isDirectVideoUrl(raw) {
+  try {
+    const url = new URL(String(raw || ''));
+    if (!/^https?:$/.test(url.protocol) || /\.(?:m3u8|mpd)(?:$|\/)|\/api\/manifest\//i.test(url.pathname)) return false;
+    if (/^(?:audio\/|application\/(?:dash|(?:x-|vnd\.apple\.)?mpegurl))/i.test(url.searchParams.get('mime') || '')) return false;
+    if (!url.searchParams.has('expire')) return true;
+    const expires = Number(url.searchParams.get('expire'));
+    return Number.isFinite(expires) && expires * 1000 > Date.now() + 30000;
+  } catch (_) { return false; }
+}
+
+function usableVideoFormat(format) {
+  if (!format || !isDirectVideoUrl(format.url) || format.has_drm || format.fragments?.length) return false;
+  const protocol = String(format.protocol || '').toLowerCase();
+  if (protocol && protocol !== 'http' && protocol !== 'https') return false;
+  const mime = String(format.mime_type || '').toLowerCase();
+  const codec = String(format.vcodec || '').toLowerCase();
+  if (codec === 'none' || /^(?:audio|image)\/|mpegurl|dash\+xml/.test(mime)) return false;
+  if (/^(m3u8|mpd|mhtml|jpg|png)$/i.test(format.ext || '')) return false;
+  return !!codec || /^video\//.test(mime) || (Number(format.height) > 0 && Number(format.width) > 0);
+}
+
+function chooseVideoRow(rows, quality, options) {
+  const limits = youtubeBackgroundVideoLimits(quality);
+  const compatibility = !!options.compatibility;
+  // Retry conservative SDR formats instead of selecting the same high-rate
+  // AV1/HDR stream a second time simply because it has the largest dimensions.
+  const maxHeight = compatibility ? Math.min(limits.height, 1080) : limits.height;
+  const maxFps = compatibility ? Math.min(limits.fps, 60) : limits.fps;
   if (!rows.length) return null;
 
   // Lock selection to the highest real resolution available inside the chosen
@@ -2357,12 +2383,21 @@ function youtubeCachedVideoDescriptor(info, videoId, quality, options = {}) {
     const fps = Number(format.fps || 0);
     return height > 0 && height <= maxHeight && (!fps || fps <= maxFps);
   });
-  const resolutionPool = rowsInsideCeiling.length ? rowsInsideCeiling : rows;
-  const selectedHeight = resolutionPool.reduce((best, format) => Math.max(best, Number(format.height || 0)), 0);
+  // A 720p60-only upload on Eco should not promote itself to 4K merely
+  // because the preferred 30 fps variant is absent.
+  const withinHeight = rows.filter(row => Number(row.height) > 0 && Number(row.height) <= maxHeight);
+  rows = rowsInsideCeiling.length ? rowsInsideCeiling : (withinHeight.length ? withinHeight : rows);
+  if (compatibility) {
+    const sdr = rows.filter(row => !/hdr|hlg|dv/i.test(row.dynamic_range || ''));
+    if (sdr.length) rows = sdr;
+    const compatible = rows.filter(row => /^(avc1|h264)/i.test(row.vcodec || '') && row.ext === 'mp4');
+    const standard = rows.filter(row => /^(vp9|vp09|vp8)/i.test(row.vcodec || ''));
+    if (compatible.length) rows = compatible;
+    else if (standard.length) rows = standard;
+  }
+  const selectedHeight = rows.reduce((best, format) => Math.max(best, Number(format.height || 0)), 0);
   if (selectedHeight > 0) {
-    rows = resolutionPool.filter((format) => Number(format.height || 0) === selectedHeight);
-  } else {
-    rows = resolutionPool;
+    rows = rows.filter((format) => Number(format.height || 0) === selectedHeight);
   }
 
   const score = (format) => {
@@ -2393,12 +2428,14 @@ function youtubeCachedVideoDescriptor(info, videoId, quality, options = {}) {
     return value;
   };
 
-  const selected = rows.slice().sort((a, b) => score(b) - score(a))[0];
+  return rows.slice().sort((a, b) => score(b) - score(a))[0];
+}
+
+function youtubeCachedVideoDescriptor(info, videoId, quality, options = {}) {
+  const formats = (Array.isArray(info?.formats) ? info.formats : []).filter(usableVideoFormat);
+  const selected = chooseVideoRow(formats, quality, options);
   if (!selected) return null;
-  const availableMaxHeight = formats.reduce((best, format) => {
-    const vcodec = String(format && format.vcodec || '').toLowerCase();
-    return (!vcodec || vcodec === 'none') ? best : Math.max(best, Number(format.height || 0));
-  }, 0);
+  const availableMaxHeight = formats.reduce((best, format) => Math.max(best, Number(format.height || 0)), 0);
   const headers = { ...(info.http_headers || {}), ...(selected.http_headers || {}) };
   return {
     url: String(selected.url || '').trim(),
@@ -2416,8 +2453,7 @@ function youtubeCachedVideoDescriptor(info, videoId, quality, options = {}) {
     formatId: String(selected.format_id || ''),
     videoCodec: String(selected.vcodec || ''),
     audioCodec: String(selected.acodec || ''),
-    reusedPlaybackMetadata: true,
-    compatibility,
+    compatibility: !!options.compatibility,
   };
 }
 
@@ -2443,6 +2479,17 @@ function ytDlpVideoArgs(videoId, quality = 'auto', options = {}) {
   return args;
 }
 
+async function withinMvDeadline(operation, deadlineAt) {
+  let timer;
+  try {
+    return await Promise.race([operation, new Promise((_, reject) => {
+      timer = setTimeout(() => reject(new Error('MV_RESOLVER_TIMEOUT')), Math.max(0, deadlineAt - Date.now()));
+    })]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 async function youtubeVideoViaYtDlp(videoId, quality = 'auto', options = {}) {
   const refresh = !!(options && options.refresh);
   const cachedDescriptor = refresh ? null : cachedYouTubeVideoDescriptor(videoId, quality, options);
@@ -2450,59 +2497,35 @@ async function youtubeVideoViaYtDlp(videoId, quality = 'auto', options = {}) {
   // Do not reuse metadata cached by the audio resolver: its auth client is
   // intentionally audio-first and may expose only a low-resolution subset of
   // video formats. MV quality requires a fresh video-purpose extraction.
-  const engine = await prepareYouTubeEngine();
+  // A refresh inside /api/media has less time than a standalone lookup.
+  // Allocate up to two thirds of its remaining budget to the primary engine.
+  const now = Date.now();
+  const deadlineAt = options.deadlineAt
+    ? now + Math.min(12000, Math.floor((options.deadlineAt - now) * 2 / 3))
+    : now + 12000;
+  if (deadlineAt <= now) throw new Error('MV_RESOLVER_TIMEOUT');
+  const engine = await withinMvDeadline(prepareYouTubeEngine(), deadlineAt);
   const nodeRuntime = findNodeRuntime();
-  const result = await runYtDlpWithAuthRecovery(engine, ytDlpVideoArgs(videoId, quality, options), {
+  const result = await withinMvDeadline(runYtDlpWithAuthRecovery(engine, ytDlpVideoArgs(videoId, quality, options), {
     purpose: 'video',
-    timeoutMs: 80000,
+    deadlineAt,
     maxOutput: 24 * 1024 * 1024,
     env: ytDlpRuntimeEnv(nodeRuntime),
-  });
+  }), deadlineAt);
   let info;
   try { info = JSON.parse(result.stdout); }
   catch (_) { throw new Error('yt-dlp returned invalid video metadata'); }
   cacheYouTubeYtDlpInfo(videoId, info);
-  const selected = Array.isArray(info.requested_downloads) && info.requested_downloads[0]
-    || (Array.isArray(info.requested_formats) && info.requested_formats[0])
-    || info;
-  const directUrl = String(selected.url || info.url || '').trim();
-  const selectedVideoCodec = String(selected.vcodec || info.vcodec || '').toLowerCase();
-  let descriptor = null;
-
-  // Some yt-dlp builds return the top-level video metadata without a selected
-  // direct URL (or omit the codec on that wrapper object). In that case choose
-  // a real, signed URL from the fresh video-purpose formats array instead of
-  // failing before the media element can ever load.
-  if (!directUrl || !selectedVideoCodec || selectedVideoCodec === 'none') {
-    descriptor = youtubeCachedVideoDescriptor(info, videoId, quality, options);
-  }
-
-  if (!descriptor && directUrl) {
-    const headers = { ...(info.http_headers || {}), ...(selected.http_headers || {}) };
-    descriptor = {
-      url: directUrl,
-      headers,
-      mimeType: String(selected.mime_type || info.mime_type || (String(selected.ext || info.ext || '').toLowerCase() === 'mp4' ? 'video/mp4' : (String(selected.ext || info.ext || '').toLowerCase() === 'webm' ? 'video/webm' : ''))),
-      bitrate: Number(selected.tbr || selected.vbr || info.tbr || 0) * 1000,
-      width: Number(selected.width || info.width || 0),
-      height: Number(selected.height || info.height || 0),
-      availableMaxHeight: Array.isArray(info.formats) ? info.formats.reduce((best, format) => {
-        const vcodec = String(format && format.vcodec || '').toLowerCase();
-        return (!vcodec || vcodec === 'none') ? best : Math.max(best, Number(format.height || 0));
-      }, 0) : Number(selected.height || info.height || 0),
-      fps: Number(selected.fps || info.fps || 0),
-      videoQuality: String(selected.format_note || selected.format || info.format_note || ''),
-      videoId: String(videoId || ''),
-      mediaKind: 'video',
-      hasAudio: !!(selected.acodec && String(selected.acodec).toLowerCase() !== 'none'),
-      formatId: String(selected.format_id || info.format_id || ''),
-      videoCodec: String(selected.vcodec || info.vcodec || ''),
-      audioCodec: String(selected.acodec || info.acodec || ''),
-      compatibility: !!(options && options.compatibility),
-      requestedQuality: normalizeBackgroundVideoQuality(quality),
-    };
-  }
-
+  // Validate every candidate, including the top-level selection. Some
+  // extractors supply an HLS playlist as the preferred format even when a
+  // direct MP4/WebM rendition is available in the same video metadata.
+  info = { ...info, formats: [
+    ...(Array.isArray(info.requested_downloads) ? info.requested_downloads : []),
+    ...(Array.isArray(info.requested_formats) ? info.requested_formats : []),
+    ...(Array.isArray(info.formats) ? info.formats : []),
+    info,
+  ] };
+  const descriptor = youtubeCachedVideoDescriptor(info, videoId, quality, options);
   if (!descriptor || !String(descriptor.url || '').trim()) {
     console.warn('[YouTubeMVQuality] yt-dlp metadata had no usable video URL', JSON.stringify({
       videoId: String(videoId || ''),
@@ -5128,11 +5151,32 @@ async function resolveYouTubePlayback(videoId, quality, options = {}) {
 async function youtubeVideoViaInnertube(videoId, quality = 'auto', options = {}) {
   const id = String(videoId || '').trim();
   const mode = normalizeBackgroundVideoQuality(quality);
-  const requestedQuality = mode === 'max' ? 'best' : (mode === 'eco' ? '720p' : (mode === 'balanced' ? '1080p' : (mode === 'high' ? '1440p' : '2160p')));
-  const yt = await getYouTubeClient();
-  const format = await yt.getStreamingData(id, { type: 'video', quality: requestedQuality, format: 'any' });
-  const directUrl = String(format && format.url || '').trim();
-  if (!directUrl) throw new Error('youtubei.js returned no video URL');
+  const deadlineAt = Math.min(Date.now() + 7000, options.deadlineAt || Infinity);
+  if (deadlineAt <= Date.now()) throw new Error('MV_RESOLVER_TIMEOUT');
+  const yt = await withinMvDeadline(getYouTubeClient(), deadlineAt);
+  const request = { type: 'video', quality: 'best', format: 'any' };
+  // youtubei matches quality_label exactly. An Auto/2160p request used to
+  // fail even on a normal 1080p upload. For fixed tiers and compatibility
+  // retries, select an available itag using the same limits as the main path.
+  let availableMaxHeight = 0;
+  if ((mode !== 'max' || options.compatibility) && typeof yt.getBasicInfo === 'function') {
+    const info = await withinMvDeadline(yt.getBasicInfo(id), deadlineAt);
+    const data = info?.streaming_data;
+    const rows = [...(data?.adaptive_formats || []), ...(data?.formats || [])]
+      .filter(row => row && row.itag && row.has_video !== false && /^video\//i.test(row.mime_type || ''))
+      .map(row => ({
+        itag: row.itag, height: row.height, width: row.width, fps: row.fps, tbr: Number(row.bitrate || 0) / 1000,
+        ext: /video\/mp4/i.test(row.mime_type) ? 'mp4' : 'webm',
+        vcodec: /codecs="?([^",;]+)/i.exec(row.mime_type)?.[1] || '',
+        dynamic_range: row.quality_label, acodec: row.has_audio ? 'muxed' : 'none',
+      }));
+    const choice = chooseVideoRow(rows, quality, options);
+    if (choice) request.itag = choice.itag;
+    availableMaxHeight = rows.reduce((best, row) => Math.max(best, Number(row.height || 0)), 0);
+  }
+  const format = await withinMvDeadline(yt.getStreamingData(id, request), deadlineAt);
+  const directUrl = String(format?.url || '').trim();
+  if (!usableVideoFormat(format) || format.has_video === false) throw new Error('youtubei.js returned no direct video URL');
   const descriptor = {
     url: directUrl,
     headers: {},
@@ -5140,7 +5184,9 @@ async function youtubeVideoViaInnertube(videoId, quality = 'auto', options = {})
     bitrate: Number(format && format.bitrate || 0),
     width: Number(format && format.width || 0),
     height: Number(format && format.height || 0),
-    availableMaxHeight: Number(format && format.height || 0),
+    availableMaxHeight: availableMaxHeight || Number(format && format.height || 0),
+    formatId: String(format.itag || ''),
+    hasAudio: !!format.has_audio,
     fps: Number(format && format.fps || 0),
     videoQuality: String(format && (format.quality_label || format.quality) || ''),
     videoCodec: String(format && format.mime_type || ''),
@@ -6642,6 +6688,7 @@ module.exports = {
   repairYouTubeEngine,
   youtubeEngineStatus,
   getYouTubeStreamDescriptor,
+  refreshYouTubeStreamDescriptor,
   __testing: {
     normalizeYouTubePlaylistId,
     youtubePlaylistFromNode,

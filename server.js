@@ -2561,6 +2561,138 @@ function mediaContentTypeForUrl(mediaUrl, upstreamType, descriptor) {
   return descriptor && descriptor.mediaKind === 'video' ? 'video/mp4' : audioContentTypeForUrl(mediaUrl, upstreamType);
 }
 
+// yt-dlp supplies browser-like headers with inconsistent casing. Merging
+// objects makes fetch join "Range" and "range" into an invalid multipart
+// request. Keep the provider's identity, but rebuild transport headers.
+function mvRequestHeaders(url, descriptor, range) {
+  const headers = new Headers(audioProxyHeadersFor(url));
+  for (const [key, value] of Object.entries(descriptor?.headers || {})) {
+    if (/^(?:host|connection|content-length|transfer-encoding|accept-encoding|range|if-range|if-none-match|if-modified-since)$/i.test(key)) continue;
+    if (value != null) headers.set(key, String(value));
+  }
+  // Node fetch requests identity encoding automatically for range reads.
+  if (range) headers.set('Range', range);
+  else headers.set('Accept-Encoding', 'identity');
+  return headers;
+}
+
+function mvResponseHeaders(up, mediaUrl, descriptor, range) {
+  const type = (up.headers.get('content-type') || '').split(';')[0].trim().toLowerCase();
+  if (descriptor?.mediaKind === 'video' &&
+      (/^(?:audio|text|image)\//.test(type) || /mpegurl|dash\+xml|json|xml/.test(type))) {
+    throw new Error('MV_NOT_VIDEO');
+  }
+  const headers = {
+    'Content-Type': type.startsWith('video/') ? type : mediaContentTypeForUrl(mediaUrl, type, descriptor),
+    'Access-Control-Allow-Origin': '*',
+    'Cross-Origin-Resource-Policy': 'cross-origin',
+    'Cache-Control': 'private, no-store',
+    'Vary': 'Range',
+  };
+  const length = up.headers.get('content-length');
+  const encoding = up.headers.get('content-encoding');
+  if (length && (!encoding || encoding === 'identity')) headers['Content-Length'] = length;
+  if (up.status === 206) {
+    const received = up.headers.get('content-range') || '';
+    const match = /^bytes (\d+)-(\d+)\/(\d+|\*)$/i.exec(received);
+    const requested = /^bytes=(\d+)-(\d*)$/i.exec(range);
+    // A stale range or changed format corrupts the decoder if appended to an
+    // existing stream. Fail before writing any bytes so Chromium can recover.
+    if (!match || Number(match[2]) < Number(match[1]) ||
+        (match[3] !== '*' && Number(match[2]) >= Number(match[3])) ||
+        (requested && (Number(requested[1]) !== Number(match[1]) ||
+          (requested[2] && Number(requested[2]) < Number(match[2])))) ||
+        (length && Number(length) !== Number(match[2]) - Number(match[1]) + 1) ||
+        (encoding && encoding !== 'identity')) throw new Error('MV_INVALID_RANGE');
+    headers['Content-Range'] = received;
+    headers['Accept-Ranges'] = 'bytes';
+  } else if (up.headers.get('accept-ranges') === 'bytes') {
+    headers['Accept-Ranges'] = 'bytes';
+  }
+  return headers;
+}
+
+async function proxyMvStream(req, res, url) {
+  const token = url.searchParams.get('stream');
+  let descriptor = token ? musicProviders.getYouTubeStreamDescriptor(token) : null;
+  let mediaUrl = token ? descriptor?.url : url.searchParams.get('url');
+  if (!mediaUrl) {
+    res.writeHead(token ? 410 : 400, { 'Content-Type': 'text/plain; charset=utf-8' });
+    res.end(token ? 'Media stream expired. Please retry the track.' : 'Missing url');
+    return;
+  }
+  const range = req.headers.range || '';
+  const controller = new AbortController();
+  const signal = controller.signal;
+  const abort = () => controller.abort();
+  req.once('aborted', abort);
+  res.once('close', abort);
+  // Leave two seconds for the refreshed URL to answer within the startup limit.
+  const refreshDeadline = Date.now() + 10000;
+  const deadline = setTimeout(() => {
+    abort();
+    if (!res.headersSent && !res.destroyed) res.writeHead(504).end();
+  }, 12000);
+  const open = () => fetch(mediaUrl, {
+    method: req.method === 'HEAD' ? 'HEAD' : 'GET',
+    headers: mvRequestHeaders(mediaUrl, descriptor, range), signal, redirect: 'follow',
+  });
+  try {
+    let up = await open();
+    if ([403, 410].includes(up.status) && descriptor?.videoId && descriptor.mediaKind === 'video') {
+      await up.body?.cancel();
+      const refreshed = await musicProviders.resolveYouTubeVideoBackground(
+        descriptor.videoId, descriptor.requestedQuality || 'auto',
+        { refresh: true, compatibility: !!descriptor.compatibility, deadlineAt: refreshDeadline }
+      );
+      if (signal.aborted) return;
+      const next = refreshed?.streamToken && musicProviders.getYouTubeStreamDescriptor(refreshed.streamToken);
+      if (!next?.url || next.videoId !== descriptor.videoId || next.mediaKind !== 'video' ||
+          (descriptor.formatId && next.formatId && next.formatId !== descriptor.formatId) ||
+          (descriptor.mimeType && next.mimeType && next.mimeType !== descriptor.mimeType)) {
+        throw new Error('MV_FORMAT_CHANGED');
+      }
+      // Chromium keeps using the original localhost URL on subsequent seeks.
+      descriptor = musicProviders.refreshYouTubeStreamDescriptor(token, next);
+      if (!descriptor) throw new Error('MV_TOKEN_EXPIRED');
+      mediaUrl = descriptor.url;
+      up = await open();
+    }
+    if (!up.ok) {
+      const out = { 'Content-Type': 'text/plain; charset=utf-8', 'Access-Control-Allow-Origin': '*' };
+      if (up.status === 416 && up.headers.has('content-range')) out['Content-Range'] = up.headers.get('content-range');
+      res.writeHead(up.status, out);
+      res.end('Upstream media HTTP ' + up.status);
+      return;
+    }
+    const headers = mvResponseHeaders(up, mediaUrl, descriptor, range);
+    if (req.method === 'HEAD') { res.writeHead(up.status, headers).end(); return; }
+    if (!up.body) throw new Error('MV_EMPTY_RESPONSE');
+    for await (const chunk of up.body) {
+      if (signal.aborted || res.destroyed) return;
+      if (!res.headersSent) {
+        clearTimeout(deadline);
+        res.writeHead(up.status, headers);
+      }
+      if (!res.write(chunk)) await once(res, 'drain', { signal });
+    }
+    if (!res.headersSent) throw new Error('MV_EMPTY_RESPONSE');
+    if (!res.destroyed) res.end();
+  } catch (error) {
+    if (signal.aborted || res.destroyed) return;
+    const code = /^MV_[A-Z_]+$/.test(error.message) ? error.message : error.cause?.code || error.code || error.name;
+    console.warn('[MediaProxy]', code, descriptor?.videoId || '');
+    // Never append an error string to a partially decoded MP4 or WebM.
+    if (res.headersSent) res.destroy();
+    else res.writeHead(502, { 'Content-Type': 'text/plain; charset=utf-8' }).end('Media proxy failed');
+  } finally {
+    clearTimeout(deadline);
+    req.off('aborted', abort);
+    res.off('close', abort);
+    abort();
+  }
+}
+
 function mapQQPlaylist(pl, kind) {
   pl = pl || {};
   const id = pl.dissid || pl.tid || pl.dirid || pl.id || pl.diss_id;
@@ -4161,9 +4293,14 @@ async function handleModernMusicRoute(req, res, url, pn) {
       const refresh = url.searchParams.get('refresh') === '1';
       const compatibility = url.searchParams.get('compat') === '1';
       const data = await musicProviders.resolveYouTubeVideoBackground(id, quality, { refresh, compatibility });
-      sendJSON(res, { ...data, loggedIn: false, mediaKind: 'video' });
+      // Only the local stream URL is needed by the video element. Keep
+      // upstream cookies and signed query strings in the server's token map.
+      const { headers, url: upstreamUrl, ...result } = data;
+      if (!result.proxyUrl && upstreamUrl) result.url = upstreamUrl;
+      if (!res.destroyed) sendJSON(res, { ...result, loggedIn: false, mediaKind: 'video' });
     } catch (error) {
-      console.error('[YouTubeBackgroundVideo]', error);
+      if (res.destroyed) return;
+      console.error('[YouTubeBackgroundVideo]', error.code || error.name);
       sendJSON(res, {
         url: null,
         proxyUrl: null,
@@ -5407,88 +5544,7 @@ const server = http.createServer(async (req, res) => {
   // streams are preferred; a muted progressive MP4 is accepted only as a
   // compatibility fallback for uploads that expose no separate video stream.
   if (pn === '/api/media') {
-    try {
-      const streamToken = url.searchParams.get('stream') || '';
-      const descriptor = streamToken ? musicProviders.getYouTubeStreamDescriptor(streamToken) : null;
-      const mediaUrl = descriptor && descriptor.url || url.searchParams.get('url');
-      if (!mediaUrl) {
-        res.writeHead(streamToken ? 410 : 400, { 'Content-Type': 'text/plain; charset=utf-8' });
-        res.end(streamToken ? 'Media stream expired. Please retry the track.' : 'Missing url');
-        return;
-      }
-      const range = req.headers.range || '';
-      const hdr = {
-        ...audioProxyHeadersFor(mediaUrl, range),
-        ...((descriptor && descriptor.headers) || {}),
-      };
-      if (range) hdr.Range = range;
-      delete hdr.Host;
-      delete hdr.host;
-      delete hdr['Content-Length'];
-      delete hdr['content-length'];
-      let activeDescriptor = descriptor;
-      let activeMediaUrl = mediaUrl;
-      let up = await fetch(activeMediaUrl, { headers: hdr, redirect: 'follow' });
-      if (!up.ok && up.status !== 206 && activeDescriptor && activeDescriptor.videoId && /^(403|410|416|429)$/.test(String(up.status))) {
-        try {
-          const refreshed = await musicProviders.resolveYouTubeVideoBackground(
-            activeDescriptor.videoId,
-            activeDescriptor.requestedQuality || 'auto',
-            { refresh: true, compatibility: !!activeDescriptor.compatibility }
-          );
-          activeDescriptor = refreshed && refreshed.streamToken ? musicProviders.getYouTubeStreamDescriptor(refreshed.streamToken) : null;
-          activeMediaUrl = activeDescriptor && activeDescriptor.url || '';
-          if (activeMediaUrl) {
-            const retryHeaders = { ...audioProxyHeadersFor(activeMediaUrl, range), ...((activeDescriptor && activeDescriptor.headers) || {}) };
-            if (range) retryHeaders.Range = range;
-            delete retryHeaders.Host; delete retryHeaders.host;
-            delete retryHeaders['Content-Length']; delete retryHeaders['content-length'];
-            up = await fetch(activeMediaUrl, { headers: retryHeaders, redirect: 'follow' });
-          }
-        } catch (refreshError) {
-          console.warn('[MediaProxyRefresh]', refreshError.message || refreshError);
-        }
-      }
-      const out = {
-        'Content-Type': mediaContentTypeForUrl(activeMediaUrl, up.headers.get('content-type'), activeDescriptor),
-        'Access-Control-Allow-Origin': '*',
-        'Cross-Origin-Resource-Policy': 'cross-origin',
-        'Accept-Ranges': 'bytes',
-        'Cache-Control': 'private, max-age=120',
-        'Vary': 'Range',
-      };
-      const cl = up.headers.get('content-length'); if (cl) out['Content-Length'] = cl;
-      const cr = up.headers.get('content-range'); if (cr) out['Content-Range'] = cr;
-      if (!up.ok && up.status !== 206) {
-        const detail = await up.text().catch(() => '');
-        res.writeHead(up.status, { 'Content-Type': 'text/plain; charset=utf-8', 'Access-Control-Allow-Origin': '*' });
-        res.end(detail.slice(0, 1000) || `Upstream media HTTP ${up.status}`);
-        return;
-      }
-      res.writeHead(up.status, out);
-      if (!up.body) { res.end(); return; }
-      const reader = up.body.getReader();
-      while (true) {
-        const c = await reader.read();
-        if (c.done || res.destroyed) break;
-        // Respect Node's writable backpressure. Reading the upstream as fast as
-        // possible filled the local response buffer, increased memory pressure,
-        // and caused frame delivery bursts on high-bitrate MV streams.
-        if (!res.write(c.value)) {
-          await new Promise((resolve) => {
-            const done = () => { res.off('drain', done); res.off('close', done); resolve(); };
-            res.once('drain', done);
-            res.once('close', done);
-          });
-        }
-      }
-      try { reader.releaseLock(); } catch (_) {}
-      if (!res.destroyed) res.end();
-    } catch (err) {
-      console.error('[MediaProxy]', err.message || err);
-      if (!res.headersSent) res.writeHead(502, { 'Content-Type': 'text/plain; charset=utf-8' });
-      if (!res.destroyed) res.end('Media proxy failed');
-    }
+    await proxyMvStream(req, res, url);
     return;
   }
 

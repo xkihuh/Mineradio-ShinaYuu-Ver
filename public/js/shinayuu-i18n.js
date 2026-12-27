@@ -253,6 +253,33 @@ var SHINAYUU_224_DESKTOP_TEXT={
   ]
 };
 Object.assign(SOURCE,SHINAYUU_224_DESKTOP_TEXT);
+var SHINAYUU_225_TEXT={
+  "Video không khả dụng trong ứng dụng.": [
+    "Video không khả dụng trong ứng dụng.",
+    "Video unavailable in the app."
+  ],
+  "Đang thử định dạng video khác…": [
+    "Đang thử định dạng video khác…",
+    "Trying another video format…"
+  ],
+  "Đang mở trình phát YouTube…": [
+    "Đang mở trình phát YouTube…",
+    "Opening the YouTube player…"
+  ],
+  "Đang dùng trình phát YouTube. Chất lượng do YouTube chọn.": [
+    "Đang dùng trình phát YouTube. Chất lượng do YouTube chọn.",
+    "Using the YouTube player with automatic video quality."
+  ],
+  "Dùng trình phát YouTube": [
+    "Dùng trình phát YouTube",
+    "Use YouTube player"
+  ],
+  "Mở YouTube ↗": [
+    "Mở YouTube ↗",
+    "Open YouTube ↗"
+  ]
+};
+Object.assign(SOURCE,SHINAYUU_225_TEXT);
 var SHINAYUU_224_TEXT={
   "Chưa có câu nào. Hãy thêm câu đầu tiên của bạn.":["Chưa có câu nào. Hãy thêm câu đầu tiên của bạn.", "No quotes yet. Add your first quote."],
   "Không chữ ký":["Không chữ ký", "No signature"],
