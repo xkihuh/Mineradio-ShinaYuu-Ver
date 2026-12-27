@@ -1,0 +1,164 @@
+name: Package ShinaYuu 2.2.5 for Windows
+on:
+  push:
+    branches: [release/mv-2.2.5]
+permissions:
+  contents: read
+env:
+  SOURCE_SHA: '33ae88c7b722cb5f9f7434d9342a13574c4cd5cc'
+  RELEASE_ID: '500026333'
+  BASE_SHA: '91d5c83826657adb80cd5461cf6f89ceb7c7fafb'
+jobs:
+  package:
+    if: github.repository == 'xkihuh/Mineradio-ShinaYuu-Ver'
+    runs-on: windows-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.SOURCE_SHA }}
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Export immutable 2.2.4 and 2.2.5 source trees
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
+          git fetch --depth=1 origin "$BASE_SHA"
+          mkdir previous target
+          git -c core.autocrlf=false -c core.eol=lf archive "$BASE_SHA" | tar -x -C previous
+          git -c core.autocrlf=false -c core.eol=lf archive "$SOURCE_SHA" | tar -x -C target
+          git diff --no-renames --name-only -z "$BASE_SHA" "$SOURCE_SHA" > runtime-diff.bin
+      - name: Prepare and test 2.2.5 resources
+        working-directory: target
+        shell: bash
+        run: |
+          set -euo pipefail
+          npm ci --ignore-scripts --no-audit --no-fund
+          cp public/js/shinayuu-index-bundle.js ../renderer.js
+          npm run prepare:renderer
+          cmp public/js/shinayuu-index-bundle.js ../renderer.js
+          node tools/audit-i18n.js
+          node --test tests/shinayuu2-search-providers.test.js tests/shinayuu2-lyrics-source-timing.test.js tests/shinayuu2-lyrics-recording-match.test.js tests/shinayuu2-manual-lyrics-clock.test.js tests/shinayuu2-queue-automix-ownership.test.js tests/shinayuu2-visual-sleep.test.js tests/shinayuu2-mv-format.test.js tests/shinayuu2-mv-proxy.test.js tests/shinayuu2-lyric-rewind.test.js tests/shinayuu2-progress-seek.test.js tests/shinayuu2-youtube-mv-quality-r1.test.js
+          node tools/build-update-patch.js --from-dir ../previous --from-version 2.2.4
+      - name: Extract and authenticate the released 2.2.4 runtime without executing the installer
+        working-directory: target
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          Invoke-WebRequest -Uri 'https://github.com/xkihuh/Mineradio-ShinaYuu-Ver/releases/download/v2.2.4/ShinaYuu-Music-2.2.4-Setup.exe' -OutFile '../runtime.exe'
+          if ((Get-FileHash '../runtime.exe' -Algorithm SHA256).Hash -ne '1bd7c4447e0d3c8f17d1e768e35992b7290b3506fedeab40568dd20c9d12e87b') { throw '2.2.4 installer digest mismatch' }
+          7z x '../runtime.exe' '-o../nsis' -bso0 -y
+          if ($LASTEXITCODE) { throw 'NSIS extraction failed' }
+          $archive = '../nsis/$PLUGINSDIR/app-64.7z'
+          if ((Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash -ne '921663c75f4d2661e7b2b5131b03fb7ff23b0ba99e7b39d315f0e206aab5c765') { throw '2.2.4 x64 archive digest mismatch' }
+          7z x $archive '-odist/win-unpacked' -bso0 -y
+          if ($LASTEXITCODE) { throw 'x64 application extraction failed' }
+          python -m pip install castlabs-evs==1.3.4
+          if ($LASTEXITCODE) { throw 'Missing EVS verifier' }
+          python -m castlabs_evs.vmp verify-pkg dist/win-unpacked
+          if ($LASTEXITCODE) { throw 'Invalid 2.2.4 VMP signature' }
+      - name: Verify every patch member against Git and overlay only approved resources
+        working-directory: target
+        shell: bash
+        run: |
+          set -euo pipefail
+          node <<'NODE'
+          const fs=require('node:fs'), path=require('node:path'), assert=require('node:assert/strict');
+          const crypto=require('node:crypto'), {execFileSync}=require('node:child_process');
+          const root='dist/win-unpacked/resources/app';
+          const digest=bytes=>crypto.createHash('sha256').update(bytes).digest('hex');
+          const installed=require('./'+root+'/package.json'), old=require('../previous/package.json'), next=require('./package.json');
+          assert.equal(installed.version,'2.2.4');
+          assert.equal(old.version,installed.version);
+          for(const v of [next.version,next.displayVersion,next.shinayuu.displayVersion]) assert.equal(v,'2.2.5');
+          assert.equal(next.build.buildVersion,next.version+'.0');
+          assert.equal(next.build.asar,false);
+          assert.equal(next.main,old.main);
+          assert.deepEqual(installed.dependencies,next.dependencies);
+          for(const key of ['dependencies','devDependencies','optionalDependencies','overrides']) assert.deepEqual(old[key],next[key],key);
+          const beforeLock=require('../previous/package-lock.json'), afterLock=require('./package-lock.json');
+          assert.equal(afterLock.version,next.version);
+          assert.equal(afterLock.packages[''].version,next.version);
+          beforeLock.version=afterLock.version;
+          beforeLock.packages[''].version=afterLock.packages[''].version;
+          assert.deepEqual(beforeLock,afterLock,'Dependency lock changed');
+          const patch=require('./dist/updates/ShinaYuu-Music-2.2.4-to-2.2.5.patch.json');
+          assert.equal(patch.type,'shinayuu-resource-patch');
+          assert.equal(patch.from,installed.version);
+          assert.equal(patch.to,next.version);
+          assert.equal(patch.restartRequired,true);
+          assert(patch.files.length>0 && patch.files.length<=40);
+          const changed=fs.readFileSync('../runtime-diff.bin','utf8').split('\0').filter(f=>/^(?:(?:desktop|public|build|qishui-audio-decryptor|vendor)\/|[^/]+\.js$|package(?:-lock)?\.json$)/.test(f));
+          assert.deepEqual(patch.files.map(row=>row.path).sort(),changed.sort(),'Manifest differs from runtime delta');
+          assert.equal(new Set(changed.map(f=>f.toLowerCase())).size,changed.length);
+          for(const row of patch.files){
+            const rel=row.path;
+            const metadata=rel==='package.json'||rel==='package-lock.json';
+            assert(metadata || /^(public|desktop)\/[a-zA-Z0-9._\/-]+$/.test(rel) || ['server.js','music-providers.js'].includes(rel),rel);
+            assert(!rel.includes('..')&&!/\.(exe|dll|node|msi|bat|cmd|ps1|pfx|pem|key)$/i.test(rel),rel);
+            const data=Buffer.from(row.contentBase64,'base64');
+            const blob=execFileSync('git',['cat-file','blob',process.env.SOURCE_SHA+':'+rel],{cwd:'..',maxBuffer:12*1024*1024});
+            assert.equal(row.size,data.length);
+            assert.equal(row.sha256,digest(data));
+            assert(data.equals(blob)&&data.equals(fs.readFileSync(rel)),rel);
+            if(metadata) continue;
+            const dest=path.join(root,rel);
+            fs.mkdirSync(path.dirname(dest),{recursive:true});
+            fs.writeFileSync(dest,data);
+            assert(fs.readFileSync(dest).equals(blob),rel);
+          }
+          for(const key of Object.keys(installed)) installed[key]=next[key]??installed[key];
+          fs.writeFileSync(root+'/package.json',JSON.stringify(installed,null,2));
+          console.log('Verified',changed.length,'resources against pinned source');
+          NODE
+          python -m castlabs_evs.vmp verify-pkg dist/win-unpacked
+      - name: Build and verify NSIS
+        working-directory: target
+        run: npm run installer:win:prepackaged
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-2.2.5
+          path: |
+            target/dist/ShinaYuu-Music-2.2.5-Setup.exe*
+            target/dist/latest.yml
+            target/dist/updates/ShinaYuu-Music-2.2.4-to-2.2.5.patch.json*
+          if-no-files-found: error
+  upload:
+    permissions:
+      contents: write
+    runs-on: ubuntu-latest
+    needs: package
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: windows-2.2.5
+      - name: Verify checksums and upload only to the specified existing draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          exe=ShinaYuu-Music-2.2.5-Setup.exe
+          patch=ShinaYuu-Music-2.2.4-to-2.2.5.patch.json
+          sha256sum -c "$exe.sha256.txt" "$exe.blockmap.sha256.txt"
+          (cd updates && sha256sum -c "$patch.sha256.txt")
+          grep -Fxq 'version: 2.2.5' latest.yml
+          grep -Fxq "path: $exe" latest.yml
+          grep -Fq "sha512: $(openssl dgst -sha512 -binary "$exe" | openssl base64 -A)" latest.yml
+          check_draft() {
+            gh api "repos/$GH_REPO/releases/$RELEASE_ID" | jq -e --arg sha "$SOURCE_SHA" --arg id "$RELEASE_ID" '
+              .draft == true and .tag_name == "v2.2.5" and (.id|tostring) == $id and .target_commitish == $sha' > /dev/null
+          }
+          check_draft
+          for file in "$exe" "$exe.sha256.txt" "$exe.blockmap" "$exe.blockmap.sha256.txt" latest.yml "updates/$patch" "updates/$patch.sha256.txt"; do
+            check_draft
+            filename=${file##*/}
+            checksum=$(sha256sum "$file" | cut -d' ' -f1)
+            curl --fail --silent --show-error -H "Authorization: Bearer $GH_TOKEN" -H 'Content-Type: application/octet-stream' \
+              --data-binary "@$file" "https://uploads.github.com/repos/$GH_REPO/releases/$RELEASE_ID/assets?name=$filename" | \
+              jq -e --arg filename "$filename" --arg checksum "sha256:$checksum" '.name == $filename and .state == "uploaded" and .digest == $checksum' >/dev/null
+          done
+          check_draft
