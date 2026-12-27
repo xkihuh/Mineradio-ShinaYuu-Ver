@@ -8,6 +8,12 @@ Home now uses the original dashboard, playlist shelf and playback controls. The 
 - The ringed planet uses the existing Three.js renderer. Reduced motion stops the planet animation and card tilt. A static rendering is available when WebGL is unavailable.
 - Use **DIY** for the six settings tabs. Hover near the bottom edge or use the original player controls button on Home to open the transport.
 
+## Search, playback and lyrics
+
+- **All** shows each catalog as it responds. Use the source tabs in DIY mode for Spotify, YouTube Music or YouTube Video. Scrolling loads more results. The app reuses recently viewed results in memory.
+- **MV** switches to the YouTube video and keeps it in sync with playback. Scrubbing and AutoMix use the current track clock.
+- Lyrics prefer timestamps from the selected recording. The app checks the artist, edition, track length and cue order before using other catalogs such as QQ Music or NetEase. A music video with a different intro needs its own captions or successful alignment. If timing cannot be verified, the app can show text without highlighting it.
+
 ## 2.2.2 video, Discord artwork and updater hotfix
 
 - MV quality `MAX` requests the highest source formats available rather than capping selection at 4320p/60fps. Actual quality still depends on the formats YouTube exposes to the selected client and on the renderer/device decoding support.

@@ -25,7 +25,10 @@ const crossProviderLyrics = require('./desktop/cross-provider-lyrics');
 const spotifyTrackCache = new Map();
 const youtubePodcastCache = new Map();
 const youtubeTrackCache = new Map();
-const youtubeSearchCache = new Map();
+const providerSearchCache = new Map();
+const providerSearchInFlight = new Map();
+const SEARCH_CACHE_LIMIT = 96;
+const SEARCH_PENDING_LIMIT = 48;
 const youtubeRecommendCache = new Map();
 const youtubeMusicReferenceCache = new Map();
 const spotifyAuthRequests = new Map();
@@ -60,6 +63,8 @@ const crossProviderLyricsBroker = crossProviderLyrics.createBroker({
 });
 let youtubeClientPromise = null;
 let youtubeSearchClientPromise = null;
+let youtubeSearchClientKey = '';
+let youtubeSearchFallback = null;
 let youtubePublicPlaybackClientPromise = null;
 let youtubeAuthenticatedPlaybackClientPromise = null;
 let youtubeAccountClientPromise = null;
@@ -3672,50 +3677,80 @@ function mapSpotifyTrack(track) {
   return song;
 }
 
-async function spotifySearch(query, limit = 18) {
+// Search pages are shared within an account and locale. Neither credentials
+// nor mutable song objects are shared with callers via the result cache.
+function searchSessionId(credential) {
+  return credential ? crypto.createHash('sha256').update(credential).digest('hex') : '';
+}
+
+async function sharedSearchPage(key, ttl, load) {
+  const cached = providerSearchCache.get(key);
+  if (cached) {
+    providerSearchCache.delete(key);
+    if (cached.expiresAt > Date.now()) {
+      providerSearchCache.set(key, cached);
+      return cached.page;
+    }
+  }
+  if (providerSearchInFlight.has(key)) return providerSearchInFlight.get(key);
+  const job = Promise.resolve().then(load).then((result) => {
+    // Mappers also populate per-track metadata caches. Detach the page from
+    // them before later playback or playlist changes can mutate search rows.
+    const page = structuredClone(result);
+    if (page.items.length) {
+      if (providerSearchCache.size >= SEARCH_CACHE_LIMIT) {
+        providerSearchCache.delete(providerSearchCache.keys().next().value);
+      }
+      providerSearchCache.set(key, { expiresAt: Date.now() + ttl, page });
+    }
+    return page;
+  }).finally(() => {
+    if (providerSearchInFlight.get(key) === job) providerSearchInFlight.delete(key);
+  });
+  if (providerSearchInFlight.size < SEARCH_PENDING_LIMIT) providerSearchInFlight.set(key, job);
+  return job;
+}
+
+async function spotifySearch(query, limit = 18, startingOffset = 0) {
+  const text = String(query || '').trim().normalize('NFC');
+  if (!text) return [];
   const config = providerConfig();
   const token = await validSpotifyToken(false);
   const clientId = String(config.spotifyClientId || token && token.clientId || '').trim();
   if (!clientId || !token || !token.access_token) return [];
 
-  // Spotify Development Mode accepts at most 10 items per search request.
-  // Keep the request native to Spotify and retry without a forced market when
-  // the account market/relinked catalog rejects the configured market.
-  const target = Math.max(1, Math.min(30, Number(limit) || 18));
+  const target = Math.max(1, Math.min(30, Math.floor(Number(limit)) || 18));
+  let offset = Math.max(0, Math.floor(Number(startingOffset)) || 0);
+  if (!Number.isSafeInteger(offset)) return [];
+  const market = String(config.spotifyMarket || '').trim().toUpperCase();
+  const scope = [clientId, searchSessionId(token.access_token), market, config.language];
   const songs = [];
-  let offset = 0;
+  // Development Mode allows ten tracks per request. A suggestion and the
+  // corresponding results page can reuse the same first ten tracks.
+  const pageSize = 10;
   while (songs.length < target) {
-    const pageSize = Math.min(10, target - songs.length);
-    const params = new URLSearchParams({
-      q: String(query || '').trim(),
-      type: 'track',
-      limit: String(pageSize),
-      offset: String(offset),
-    });
-    const market = String(config.spotifyMarket || '').trim().toUpperCase();
-    if (/^[A-Z]{2}$/.test(market)) params.set('market', market);
-    let data;
-    try {
-      // Profile loading may have been rate-limited independently. Do not let a
-      // cached /me retry window suppress catalogue search without attempting
-      // the actual /search endpoint.
-      data = await spotifyApi(`/search?${params.toString()}`, { ignoreRateLimit: true, required: true });
-    } catch (error) {
-      if (params.has('market') && Number(error && error.status) === 400) {
+    const key = JSON.stringify(['spotify', scope, text, offset]);
+    const page = await sharedSearchPage(key, 2 * 60 * 1000, async () => {
+      const params = new URLSearchParams({ q: text, type: 'track', limit: String(pageSize), offset: String(offset) });
+      if (/^[A-Z]{2}$/.test(market)) params.set('market', market);
+      const request = () => spotifyApi(`/search?${params.toString()}`, { ignoreRateLimit: true, required: true });
+      let data;
+      try {
+        data = await request();
+      } catch (error) {
+        if (!params.has('market') || Number(error && error.status) !== 400) throw error;
         params.delete('market');
-        data = await spotifyApi(`/search?${params.toString()}`, { ignoreRateLimit: true, required: true });
-      } else {
-        throw error;
+        data = await request();
       }
-    }
-    const page = ((data && data.tracks && data.tracks.items) || [])
-      .map(mapSpotifyTrack)
-      .filter((song) => song.id && song.name);
-    songs.push(...page);
-    if (page.length < pageSize || !(data && data.tracks && data.tracks.next)) break;
+      const tracks = data && data.tracks;
+      const items = (tracks && tracks.items || []).map(mapSpotifyTrack).filter(song => song.id && song.name);
+      return { items, hasMore: !!(tracks && tracks.next && items.length === pageSize) };
+    });
+    songs.push(...page.items);
+    if (!page.hasMore) break;
     offset += pageSize;
   }
-  return songs.slice(0, target);
+  return structuredClone(songs.slice(0, target));
 }
 
 function spotifyPlaylistReadError(error, token, meta = {}) {
@@ -4022,16 +4057,17 @@ async function spotifyAddSongToPlaylist(playlistId, trackId) {
   return true;
 }
 
-async function createYouTubeClient(retrievePlayer) {
+async function createYouTubeClient(retrievePlayer, searchContext) {
   const yt = await import('youtubei.js');
   if (yt.Platform && yt.Platform.shim) {
     yt.Platform.shim.eval = async (data) => new Function(data.output)();
   }
-  const cookie = await youtubeBrowserCookie();
+  const cookie = searchContext ? searchContext.cookie : await youtubeBrowserCookie();
+  const config = searchContext ? searchContext.config : providerConfig();
   const useCookie = youtubeCookieLooksSignedIn(cookie);
   return yt.Innertube.create({
-    lang: providerConfig().language === 'en' ? 'en' : 'vi',
-    location: providerConfig().spotifyMarket || 'VN',
+    lang: config.language === 'en' ? 'en' : 'vi',
+    location: config.spotifyMarket || 'VN',
     retrieve_player: retrievePlayer !== false,
     enable_session_cache: true,
     generate_session_locally: useCookie,
@@ -4050,12 +4086,23 @@ async function getYouTubeClient() {
   return youtubeClientPromise;
 }
 
-async function getYouTubeSearchClient() {
-  if (!youtubeSearchClientPromise) {
-    youtubeSearchClientPromise = createYouTubeClient(false).catch((error) => {
-      youtubeSearchClientPromise = null;
+async function youtubeSearchContext() {
+  const config = providerConfig();
+  const cookie = await youtubeBrowserCookie();
+  const key = JSON.stringify([config.language, config.spotifyMarket, config.youtubeClientId,
+    youtubeCookieLooksSignedIn(cookie) ? searchSessionId(cookie) : 'public']);
+  return { key, config, cookie };
+}
+
+async function getYouTubeSearchClient(context) {
+  if (!context) context = await youtubeSearchContext();
+  if (!youtubeSearchClientPromise || youtubeSearchClientKey !== context.key) {
+    youtubeSearchClientKey = context.key;
+    const pending = createYouTubeClient(false, context).catch((error) => {
+      if (youtubeSearchClientPromise === pending) youtubeSearchClientPromise = null;
       throw error;
     });
+    youtubeSearchClientPromise = pending;
   }
   return youtubeSearchClientPromise;
 }
@@ -4102,17 +4149,24 @@ async function getYouTubeAuthenticatedPlaybackClient() {
   return youtubeAuthenticatedPlaybackClientPromise;
 }
 
-async function runYouTubeSearch(operation) {
+async function runYouTubeSearch(operation, context) {
+  const client = getYouTubeSearchClient(context);
+  const owner = youtubeSearchClientPromise;
   try {
-    return await operation(await getYouTubeSearchClient());
+    return await operation(await client);
   } catch (lightError) {
-    // Search does not require player deciphering. If a YouTube revision rejects
-    // the lightweight client, fall back once to the full playback client while
-    // preserving the original YouTube Music behaviour.
-    youtubeSearchClientPromise = null;
+    // A failing request for a previous user must not reset the current client.
+    if (owner === youtubeSearchClientPromise) youtubeSearchClientPromise = null;
+    // Preserve the full-client fallback while keeping playback and search
+    // sessions independent when the account or market changes.
+    if (!youtubeSearchFallback || youtubeSearchFallback.key !== context.key) {
+      youtubeSearchFallback = { key: context.key, client: createYouTubeClient(true, context) };
+    }
+    const fallback = youtubeSearchFallback;
     try {
-      return await operation(await getYouTubeClient());
+      return await operation(await fallback.client);
     } catch (fullError) {
+      if (youtubeSearchFallback === fallback) youtubeSearchFallback = null;
       fullError.cause = fullError.cause || lightError;
       throw fullError;
     }
@@ -4690,32 +4744,30 @@ function markYouTubeSearchSurface(items, surface) {
   });
 }
 
-async function youtubeMusicSearch(query, limit = 18) {
-  const normalizedQuery = String(query || '').trim();
-  const maxItems = Math.max(1, Math.min(50, Number(limit) || 18));
-  const key = `youtube-music|${normalizedQuery.toLowerCase()}|${maxItems}`;
-  const cached = youtubeSearchCache.get(key);
-  if (cached && Date.now() - cached.at < 5 * 60 * 1000) return cached.items.map((item) => ({ ...item }));
-  if (!normalizedQuery) return [];
+async function youtubeSearchPage(query, limit, surface) {
+  const text = String(query || '').trim().normalize('NFC');
+  if (!text) return [];
+  const maxItems = Math.max(1, Math.min(50, Math.floor(Number(limit)) || 18));
+  const context = await youtubeSearchContext();
+  // YouTube returns a full shelf regardless of the display limit. Keep the
+  // complete shelf so suggestions and later pages do not refetch it.
+  const key = JSON.stringify(['youtube', surface, context.key, text.toLowerCase()]);
+  const page = await sharedSearchPage(key, 5 * 60 * 1000, async () => {
+    const music = surface === 'music';
+    const result = await runYouTubeSearch(yt => music
+      ? yt.music.search(text, { type: 'song' })
+      : yt.search(text, { type: 'video' }), context);
+    return { items: music ? youtubeMusicSearchItems(result) : youtubeVideoSearchItems(result) };
+  });
+  return structuredClone(page.items.slice(0, maxItems));
+}
 
-  const result = await runYouTubeSearch((yt) => yt.music.search(normalizedQuery, { type: 'song' }));
-  const items = youtubeMusicSearchItems(result).slice(0, maxItems);
-  youtubeSearchCache.set(key, { at: Date.now(), items });
-  return items.map((item) => ({ ...item }));
+async function youtubeMusicSearch(query, limit = 18) {
+  return youtubeSearchPage(query, limit, 'music');
 }
 
 async function youtubeVideoSearch(query, limit = 18) {
-  const normalizedQuery = String(query || '').trim();
-  const maxItems = Math.max(1, Math.min(50, Number(limit) || 18));
-  const key = `youtube-video|${normalizedQuery.toLowerCase()}|${maxItems}`;
-  const cached = youtubeSearchCache.get(key);
-  if (cached && Date.now() - cached.at < 5 * 60 * 1000) return cached.items.map((item) => ({ ...item }));
-  if (!normalizedQuery) return [];
-
-  const result = await runYouTubeSearch((yt) => yt.search(normalizedQuery, { type: 'video' }));
-  const items = youtubeVideoSearchItems(result).slice(0, maxItems);
-  youtubeSearchCache.set(key, { at: Date.now(), items });
-  return items.map((item) => ({ ...item }));
+  return youtubeSearchPage(query, limit, 'video');
 }
 
 // Backward-compatible YouTube search now means YouTube Music again. Normal

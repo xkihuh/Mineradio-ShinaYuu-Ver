@@ -40,7 +40,7 @@ test('Spotify lyrics start from renderer metadata and race QQ/NetEase, native an
   assert.match(providers, /normalizeFastLrclibSpotifyResult/);
   assert.match(providers, /Promise\.any\(\[/);
   assert.match(providers, /new Promise\(\(resolve\) => setTimeout\(\(\) => resolve\(null\), 220\)\)/);
-  assert.match(providers, /new Promise\(\(resolve\) => setTimeout\(\(\) => resolve\(null\), 520\)\)/);
+  assert.match(providers, /Promise\.race\(\[firstTimed, new Promise\(resolve => setTimeout\(resolve, 2620\)\)/);
   assert.match(player, /spotifyExactId: trackId/);
 });
 

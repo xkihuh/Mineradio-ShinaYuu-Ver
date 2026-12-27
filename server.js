@@ -3503,6 +3503,33 @@ function modernProviderError(res, error, fallbackStatus = 500) {
   }, status);
 }
 
+// The renderer consumes only songs. Other clients keep the legacy result alias.
+async function sendCatalogSearch(res, url, provider, query, limit) {
+  const spotify = provider === 'spotify';
+  const offset = Math.max(0, Math.min(180, parseInt(url.searchParams.get('offset'), 10) || 0));
+  const cap = spotify ? 180 : 50;
+  const size = Math.max(0, Math.min(limit, spotify ? 30 : 50, cap - offset));
+  let songs = [];
+  if (query && size) {
+    if (spotify) {
+      songs = await musicProviders.spotifySearch(query, size, offset);
+    } else {
+      // youtubei returns a whole shelf. Its cache is shared across page sizes.
+      const lookup = provider === 'youtube-video' ? musicProviders.youtubeVideoSearch : musicProviders.youtubeMusicSearch;
+      const shelf = await lookup(query, size + offset);
+      songs = Array.isArray(shelf) ? shelf.slice(offset, offset + size) : [];
+    }
+  }
+  if (res.destroyed || res.writableEnded) return;
+  if (!Array.isArray(songs)) songs = [];
+  const nextOffset = offset + songs.length;
+  const response = { ok: true, provider, songs, offset, limit: size, nextOffset,
+    hasMore: size > 0 && songs.length >= size && nextOffset < cap };
+  if (!spotify) response.sourceType = provider === 'youtube-video' ? 'video' : 'music';
+  if (url.searchParams.get('compact') !== '1') response.result = songs;
+  sendJSON(res, response);
+}
+
 async function handleModernMusicRoute(req, res, url, pn) {
   const baseUrl = requestBaseUrl(req);
 
@@ -3787,21 +3814,7 @@ async function handleModernMusicRoute(req, res, url, pn) {
         || ''
       ).trim();
       const limit = Math.max(1, Math.min(50, Number(url.searchParams.get('limit') || 18) || 18));
-      if (!query) {
-        sendJSON(res, { ok: true, provider: 'spotify', songs: [], result: [], offset: 0, limit, hasMore: false });
-        return true;
-      }
-      const songs = await musicProviders.spotifySearch(query, limit);
-      const rows = Array.isArray(songs) ? songs : [];
-      sendJSON(res, {
-        ok: true,
-        provider: 'spotify',
-        songs: rows,
-        result: rows,
-        offset: 0,
-        limit,
-        hasMore: rows.length >= limit,
-      });
+      await sendCatalogSearch(res, url, 'spotify', query, limit);
     } catch (error) {
       modernProviderError(res, error, Number(error && error.status) || 502);
     }
@@ -4072,8 +4085,7 @@ async function handleModernMusicRoute(req, res, url, pn) {
     try {
       const keywords = url.searchParams.get('keywords') || '';
       const limit = Math.max(1, Math.min(50, parseInt(url.searchParams.get('limit') || '18', 10) || 18));
-      const songs = keywords ? await musicProviders.youtubeMusicSearch(keywords, limit) : [];
-      sendJSON(res, { provider: 'youtube-music', sourceType: 'music', songs, result: songs });
+      await sendCatalogSearch(res, url, 'youtube-music', keywords.trim(), limit);
     } catch (error) {
       console.error('[YouTubeMusicSearch]', error);
       sendJSON(res, { provider: 'youtube-music', sourceType: 'music', error: error.message, songs: [], result: [] }, Number(error.status) || 500);
@@ -4085,8 +4097,7 @@ async function handleModernMusicRoute(req, res, url, pn) {
     try {
       const keywords = url.searchParams.get('keywords') || '';
       const limit = Math.max(1, Math.min(50, parseInt(url.searchParams.get('limit') || '18', 10) || 18));
-      const songs = keywords ? await musicProviders.youtubeVideoSearch(keywords, limit) : [];
-      sendJSON(res, { provider: 'youtube-video', sourceType: 'video', songs, result: songs });
+      await sendCatalogSearch(res, url, 'youtube-video', keywords.trim(), limit);
     } catch (error) {
       console.error('[YouTubeVideoSearch]', error);
       sendJSON(res, { provider: 'youtube-video', sourceType: 'video', error: error.message, songs: [], result: [] }, Number(error.status) || 500);

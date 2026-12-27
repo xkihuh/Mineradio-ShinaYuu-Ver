@@ -30170,7 +30170,6 @@ function avatarSrc(url) {
 var searchTimer = null;
 var searchRequestSeq = 0;
 var searchLastResultQuery = '';
-var searchProviderNotice = '';
 var SEARCH_HISTORY_STORE_KEY = 'shinayuu-v2-search-history';
 var SEARCH_HISTORY_STORE_VERSION = 3;
 var SEARCH_HISTORY_MODES = ['song', 'netease', 'ytmusic', 'ytvideo', 'podcast'];
@@ -30231,6 +30230,7 @@ function resetSearchMusicRenderState() {
   pendingSearchProviderPages = null;
 }
 function clearSearchResults() {
+  cancelMusicSearch();
   searchRequestSeq++;
   searchLastResultQuery = '';
   resetSearchMusicRenderState();
@@ -30500,8 +30500,8 @@ function playPodcastProgram(i) {
   playSearchResult(i);
 }
 
-$input.addEventListener('input', function () {
-  clearTimeout(searchTimer);
+function scheduleSearch(event) {
+  cancelMusicSearch();
   var q = $input.value.trim();
   searchRequestSeq++;
   searchLastResultQuery = '';
@@ -30517,8 +30517,14 @@ $input.addEventListener('input', function () {
     $results.innerHTML = '<div class="search-empty">Đang tìm “' + escHtml(q) + '”…</div>';
     $results.classList.add('show');
   }
-  searchTimer = setTimeout(function () { doSearch(q); }, 180);
-});
+  if (event.isComposing) return;
+  if (isMusicSearchMode(searchMode) && activeSearchProvidersForMode(searchMode).some(function (provider) {
+    return !!cachedSearchPage(provider, q);
+  })) return doSearch(q);
+  searchTimer = setTimeout(function () { doSearch(q); }, q.length === 1 || searchMode === 'podcast' ? 180 : 105);
+}
+$input.addEventListener('input', scheduleSearch);
+$input.addEventListener('compositionend', scheduleSearch);
 $input.addEventListener('focus', function () {
   var searchArea = document.getElementById('search-area');
   if (searchArea) setPeek(searchArea, true, 'search');
@@ -30527,7 +30533,7 @@ $input.addEventListener('focus', function () {
     else renderSearchHistory();
   } else if ($results.children.length > 0) {
     $results.classList.add('show');
-  }
+  } else if (isMusicSearchMode(searchMode)) doSearch($input.value);
 });
 var searchBoxEl = document.getElementById('search-box');
 if (searchBoxEl) {
@@ -30536,6 +30542,7 @@ if (searchBoxEl) {
   });
 }
 $input.addEventListener('keydown', function (e) {
+  if (e.isComposing || e.keyCode === 229) return;
   if (e.key === 'Enter') {
     e.preventDefault();
     clearTimeout(searchTimer);
@@ -30578,6 +30585,7 @@ $results.addEventListener('scroll', function () {
 document.addEventListener('click', function (e) {
   var searchArea = document.getElementById('search-area');
   if (!searchArea.contains(e.target)) {
+    if (searchActiveKey || ($input.value.trim() && !searchLastResultQuery && isMusicSearchMode(searchMode))) clearSearchResults();
     $results.classList.remove('show');
     if (!emptyHomeActive) setPeek(searchArea, false, 'search');
   }
@@ -31281,74 +31289,113 @@ function searchProviderPagesHaveMore(providerPages) {
     return !!(providerPages[provider] && providerPages[provider].hasMore);
   });
 }
+// Existing buttons refer to playlist positions. Never reorder visible rows
+// while appending another page.
 function mergeUniqueSearchSongPools(existing, incoming) {
-  var pools = { spotify: [], youtube: [], 'youtube-video': [] };
-  (existing || []).concat(incoming || []).forEach(function (song) {
-    var provider = songProviderKey(song);
-    if (!pools[provider]) return;
-    pools[provider].push(song);
-  });
-  return mergeSongSearchResults(pools, MUSIC_SEARCH_MAX_RESULTS, searchMusicRenderState.query || ($input && $input.value) || '', searchMusicRenderState.mode || searchMode);
+  var seen = {};
+  var merged = [];
+  appendUniqueSearchGroup(merged, existing, MUSIC_SEARCH_MAX_RESULTS, seen);
+  appendUniqueSearchGroup(merged, incoming, MUSIC_SEARCH_MAX_RESULTS - merged.length, seen);
+  return merged;
 }
-async function fetchMusicSearchResults(q, mode, previousPages) {
-  searchProviderNotice = '';
-  var providers = activeSearchProvidersForMode(mode);
-  if (!providers.length) {
-    searchProviderNotice = searchProviderLoginNotice(mode);
-    return { songs: [], providerPages: {}, hasMore: false };
+// Keep the first page briefly so changing tabs need not repeat a completed
+// request. A new account status object or language invalidates its entries.
+var searchPageCache = new Map();
+var searchControllers = new Set();
+var searchActiveKey = '';
+var searchPageSizes = { spotify: 10, youtube: 18, 'youtube-video': 18, local: 24 };
+function cancelMusicSearch() {
+  clearTimeout(searchTimer);
+  searchActiveKey = '';
+  searchControllers.forEach(function (controller) { controller.abort(); });
+  searchControllers.clear();
+}
+function cachedSearchPage(provider, q) {
+  var key = JSON.stringify([provider, window.appLanguage, q]);
+  var entry = searchPageCache.get(key);
+  if (!entry) return null;
+  if (entry.expires <= Date.now() || entry.status !== searchProviderStatus(provider)) {
+    searchPageCache.delete(key);
+    return null;
   }
-  previousPages = previousPages && typeof previousPages === 'object' ? previousPages : null;
-  var providerPages = {};
-  Object.keys(previousPages || {}).forEach(function (provider) {
-    providerPages[provider] = Object.assign({}, previousPages[provider]);
+  return Object.assign({}, entry.page, { songs: entry.page.songs.map(function (row) { return Object.assign({}, row); }) });
+}
+async function requestSearchPage(provider, q, offset) {
+  var cached = !offset && cachedSearchPage(provider, q);
+  if (cached) return cached;
+  var status = searchProviderStatus(provider);
+  var key = JSON.stringify([provider, window.appLanguage, q]);
+  var controller = new AbortController();
+  searchControllers.add(controller);
+  var timer = setTimeout(function () { controller.abort(); }, 10000);
+  try {
+    var url = searchProviderUrl(provider, q, searchPageSizes[provider], offset);
+    var page = await apiJson(url + '&compact=1', { signal: controller.signal });
+    if (controller.signal.aborted) throw new Error('Search cancelled');
+    if (page.error || page.ok === false) throw new Error(page.error || page.message || 'Search failed');
+    if (!offset && Array.isArray(page.songs) && page.songs.length) {
+      if (searchPageCache.size >= 36) searchPageCache.delete(searchPageCache.keys().next().value);
+      searchPageCache.set(key, { status: status, expires: Date.now() + 45000, page: page });
+      page = Object.assign({}, page, { songs: page.songs.map(function (row) { return Object.assign({}, row); }) });
+    }
+    return page;
+  } finally {
+    clearTimeout(timer);
+    searchControllers.delete(controller);
+  }
+}
+
+async function fetchMusicSearchResults(q, mode, previousPages, onResults) {
+  var providers = activeSearchProvidersForMode(mode);
+  if (!providers.length) return { songs: [], providerPages: {}, hasMore: false, notice: searchProviderLoginNotice(mode) };
+  var providerPages = Object.assign({}, previousPages);
+  var pools = {};
+  var notice = '';
+  var remaining = providers.filter(function (provider) {
+    return !providerPages[provider] || providerPages[provider].hasMore;
   });
-  var pageLimitByProvider = { youtube: 18, 'youtube-video': 18, spotify: 14, local: 24 };
-  var fetchProviders = providers.filter(function (provider) {
-    return !previousPages || !previousPages[provider] || previousPages[provider].hasMore;
-  });
-  var result = await Promise.allSettled(fetchProviders.map(function (provider) {
-    var previous = previousPages && previousPages[provider];
-    var offset = previous ? Math.max(0, Number(previous.nextOffset) || 0) : 0;
-    var limit = pageLimitByProvider[provider] || 12;
-    return apiJson(searchProviderUrl(provider, q, limit, offset)).then(function (value) {
-      return { provider: provider, offset: offset, requestedLimit: limit, value: value || {} };
-    });
-  }));
-  var songsByProvider = { youtube: [], 'youtube-video': [], spotify: [], local: [] };
-  fetchProviders.forEach(function (provider, index) {
-    var entry = result[index];
-    if (!entry || entry.status !== 'fulfilled') {
-      console.warn(controlSourceProviderTitle(provider) + ' search failed:', entry && entry.reason);
-      providerPages[provider] = Object.assign({}, providerPages[provider] || {}, { hasMore: false, failed: true });
-      if (provider === 'spotify' && (mode === 'spotify' || !searchProviderNotice)) {
-        var reason = entry && entry.reason && (entry.reason.message || entry.reason.error) || '';
-        searchProviderNotice = reason || (window.appLanguage === 'en' ? 'Spotify search failed. Refresh the account connection and try again.' : 'Tìm kiếm Spotify thất bại. Hãy làm mới kết nối tài khoản rồi thử lại.');
+  var pending = remaining.length;
+  var lastGroupCount = 0;
+  var songs = [];
+  await Promise.all(remaining.map(async function (provider) {
+    var offset = Math.max(0, Number(providerPages[provider]?.nextOffset) || 0);
+    var limit = searchPageSizes[provider];
+    var value;
+    try {
+      value = await requestSearchPage(provider, q, offset);
+    } catch (err) {
+      pending--;
+      providerPages[provider] = { hasMore: false, failed: true };
+      if (!notice || provider === 'spotify') {
+        notice = err.name === 'AbortError'
+          ? (window.appLanguage === 'en' ? 'Search timed out. Please try again.' : 'Quá thời gian tìm kiếm. Vui lòng thử lại.')
+          : err.message;
       }
       return;
     }
-    var response = entry.value || {};
-    var value = response.value || {};
-    var songs = Array.isArray(value.songs) ? value.songs : [];
-    var offset = response.offset;
-    var requestedLimit = response.requestedLimit;
+    pending--;
+    var rows = Array.isArray(value.songs) ? value.songs : [];
     var nextOffset = Number(value.nextOffset);
-    if (!isFinite(nextOffset) || nextOffset <= offset) nextOffset = offset + songs.length;
-    var hasMore = value.hasMore === true;
-    if (value.hasMore == null) hasMore = songs.length >= requestedLimit;
-    if (!songs.length || nextOffset <= offset) hasMore = false;
+    if (!isFinite(nextOffset) || nextOffset <= offset) nextOffset = offset + rows.length;
     providerPages[provider] = {
-      offset: offset,
-      limit: Number(value.limit) || requestedLimit,
-      nextOffset: nextOffset,
-      hasMore: hasMore,
-      total: Number(value.total) || 0,
-      failed: false
+      offset: offset, limit: Number(value.limit) || limit, nextOffset: nextOffset,
+      hasMore: nextOffset > offset && !!rows.length && (value.hasMore == null ? rows.length >= limit : value.hasMore === true),
+      total: Number(value.total) || 0, failed: false
     };
-    songsByProvider[provider] = songs;
-    if (value.message && !songs.length && !searchProviderNotice) searchProviderNotice = value.message;
-  });
-  var songs = mergeSongSearchResults(songsByProvider, MUSIC_SEARCH_MAX_RESULTS, q, mode);
-  return { songs: songs, providerPages: providerPages, hasMore: searchProviderPagesHaveMore(providerPages) };
+    if (!rows.length) {
+      if (value.message && !notice) notice = value.message;
+      return;
+    }
+    pools[provider] = rows;
+    // Publish the first available group without waiting for slower catalogs.
+    if (onResults && pending) {
+      songs = mergeSongSearchResults(pools, MUSIC_SEARCH_MAX_RESULTS, q, mode);
+      lastGroupCount = Object.keys(pools).length;
+      if (songs.length) onResults(songs);
+    }
+  }));
+  if (Object.keys(pools).length !== lastGroupCount) songs = mergeSongSearchResults(pools, MUSIC_SEARCH_MAX_RESULTS, q, mode);
+  return { songs: songs, providerPages: providerPages, hasMore: searchProviderPagesHaveMore(providerPages), notice: notice };
 }
 function prefetchSearchResultPlayback(i) {
   i = Number(i);
@@ -31369,7 +31416,11 @@ function warmVisibleSearchPlayback(songs) {
   for (var i = 0; i < songs.length && warmed < 2; i += 1) {
     var song = songs[i];
     if (!song || song.type === 'local' || song.source === 'local' || song.provider === 'local' || song.localUrl) continue;
-    (function (index, delay) { setTimeout(function () { prefetchSearchResultPlayback(index); }, delay); })(i, 45 + warmed * 90);
+    (function (index, delay) {
+      setTimeout(function () {
+        if (playlist === songs && searchLastResultQuery && !searchActiveKey && $results.classList.contains('show')) prefetchSearchResultPlayback(index);
+      }, delay);
+    })(i, 350 + warmed * 120);
     warmed += 1;
   }
 }
@@ -31505,6 +31556,22 @@ function appendNextSearchResults(expectedKey) {
 function renderSongSearchResults(songs) {
   setSearchHistorySurface(false);
   var plan = pendingSearchProviderPages || {};
+  var updating = plan.updating && plan.key === searchMusicRenderState.key;
+  var visible = updating ? searchMusicRenderState.visibleCount : 0;
+  var sameRows = updating && playlist.length === songs.length && songs.every(function (song, i) { return playlist[i] === song; });
+  var anchor = -1;
+  var anchorTop = 0;
+  if (updating && !sameRows && ($results.scrollTop > 0 || $results.matches(':hover'))) {
+    var top = $results.getBoundingClientRect().top;
+    var rows = Array.from($results.querySelectorAll('.search-result'));
+    var row = $results.querySelector('.search-result:hover') || rows.find(function (item) {
+      return item.getBoundingClientRect().bottom > top;
+    });
+    if (row) {
+      anchor = songs.indexOf(playlist[rows.indexOf(row)]);
+      anchorTop = row.getBoundingClientRect().top;
+    }
+  }
   resetSearchMusicRenderState();
   playlist = Array.isArray(songs) ? songs : [];
   searchMusicRenderState.key = plan.key || searchLastResultQuery || searchResultKey($input && $input.value, searchMode);
@@ -31513,65 +31580,87 @@ function renderSongSearchResults(songs) {
   searchMusicRenderState.providerPages = plan.providerPages || {};
   searchMusicRenderState.remoteHasMore = !!plan.hasMore;
   searchMusicRenderState.songs = playlist;
-  searchMusicRenderState.visibleCount = Math.min(playlist.length, MUSIC_SEARCH_INITIAL_VISIBLE);
-  var html = '';
-  for (var i = 0; i < searchMusicRenderState.visibleCount; i++) html += searchSongResultHtml(playlist[i], i);
-  $results.innerHTML = html + searchLoadMoreSentinelHtml();
+  searchMusicRenderState.visibleCount = Math.min(playlist.length, Math.max(MUSIC_SEARCH_INITIAL_VISIBLE, visible, anchor + 10));
+  if (sameRows) {
+    refreshSearchLoadMoreSentinel();
+  } else {
+    var html = '';
+    for (var i = 0; i < searchMusicRenderState.visibleCount; i++) html += searchSongResultHtml(playlist[i], i);
+    $results.innerHTML = html + searchLoadMoreSentinelHtml();
+    if (anchor >= 0) $results.scrollTop += $results.querySelectorAll('.search-result')[anchor].getBoundingClientRect().top - anchorTop;
+    else if (!updating) $results.scrollTop = 0;
+    observeSearchLoadMoreSentinel();
+  }
   $results.classList.add('show');
-  syncLikeStatusForSongs(playlist.slice(0, searchMusicRenderState.visibleCount));
-  if (window.gsap) animateListItems($results, '.search-result', { x: 0, y: 6, stagger: 0.012, duration: 0.18, limit: 18 });
-  observeSearchLoadMoreSentinel();
-  warmVisibleSearchPlayback(playlist);
+  if (!plan.partial) {
+    syncLikeStatusForSongs(playlist.slice(0, searchMusicRenderState.visibleCount));
+    warmVisibleSearchPlayback(playlist);
+  }
 }
 
 async function doSearch(q, opts) {
   opts = opts || {};
   q = String(q || '').trim();
+  var mode = searchMode;
+  var key = searchResultKey(q, mode);
+  if (searchActiveKey === key) return;
+  cancelMusicSearch();
   if (!q) {
-    if (searchMode === 'podcast') loadPodcastHot();
+    if (mode === 'podcast') loadPodcastHot();
     else renderSearchHistory();
     return;
   }
-  if (searchMode === 'podcast') {
-    doPodcastSearch(q);
-    return;
-  }
+  if (mode === 'podcast') return doPodcastSearch(q);
   var requestSeq = ++searchRequestSeq;
+  searchActiveKey = key;
+  var displayed = false;
   disconnectSearchLoadMoreObserver();
   setSearchHistorySurface(false);
+  function current() {
+    return requestSeq === searchRequestSeq && mode === searchMode && $input.value.trim() === q;
+  }
+  function present(songs, page) {
+    if (!current() || !songs.length) return;
+    // Do not replace a button between pointerdown and click.
+    if (displayed && $results.querySelector('.search-result:active')) {
+      requestAnimationFrame(function () { if (current()) present(songs, page); });
+      return;
+    }
+    if (!displayed) rememberSearchQuery(q);
+    searchLastResultQuery = key;
+    pendingSearchProviderPages = {
+      key: key, query: q, mode: mode, updating: displayed, partial: !page,
+      providerPages: page ? page.providerPages : {}, hasMore: !!(page && page.hasMore)
+    };
+    renderSongSearchResults(songs);
+    displayed = true;
+  }
   try {
-    var mode = searchMode;
-    var searchData = await fetchMusicSearchResults(q, mode);
-    var songs = searchData && Array.isArray(searchData.songs) ? searchData.songs : [];
-    if (requestSeq !== searchRequestSeq || searchMode !== mode || $input.value.trim() !== q) return;
-    if (!songs.length) {
+    var page = await fetchMusicSearchResults(q, mode, null, opts.autoPlayFirst ? null : present);
+    if (!current()) return;
+    if (!page.songs.length) {
       resetSearchMusicRenderState();
       playlist = [];
       searchLastResultQuery = '';
-      $results.innerHTML = '<div class="search-empty">' + escHtml(searchProviderNotice || 'Không tìm thấy bài hát phù hợp') + '</div>';
+      $results.innerHTML = '<div class="search-empty">' + escHtml(page.notice ||
+        (window.appLanguage === 'en' ? 'No matching songs' : 'Không tìm thấy bài hát phù hợp')) + '</div>';
       $results.classList.add('show');
       return;
     }
-    searchLastResultQuery = searchResultKey(q, mode);
-    rememberSearchQuery(q);
-    pendingSearchProviderPages = {
-      key: searchLastResultQuery,
-      query: q,
-      mode: mode,
-      providerPages: searchData.providerPages || {},
-      hasMore: !!searchData.hasMore
-    };
-    renderSongSearchResults(songs);
+    present(page.songs, page);
     if (opts.autoPlayFirst) playSearchResult(0);
   } catch (err) {
+    if (!current()) return;
     console.error('Search:', err);
-    if (requestSeq === searchRequestSeq) {
+    if (!displayed) {
       resetSearchMusicRenderState();
       playlist = [];
       searchLastResultQuery = '';
       $results.innerHTML = '<div class="search-empty">Tìm kiếm tạm thời thất bại. Vui lòng thử lại sau.</div>';
       $results.classList.add('show');
     }
+  } finally {
+    if (requestSeq === searchRequestSeq) searchActiveKey = '';
   }
 }
 

@@ -8,11 +8,35 @@ const path = require('node:path');
 const root = path.resolve(__dirname, '..');
 const read = (rel) => fs.readFileSync(path.join(root, rel), 'utf8');
 
-test('Spotify catalogue search is wired into the server route actually used at runtime', () => {
-  const server = read('server.js');
-  assert.match(server, /pn === '\/api\/spotify\/search'/);
-  assert.match(server, /musicProviders\.spotifySearch\(query, limit\)/);
-  assert.match(server, /sendJSON\(res, \{[\s\S]*?provider:\s*'spotify'[\s\S]*?songs/);
+test('The active search dispatcher honors offsets and keeps the legacy alias only when requested', async () => {
+  const source = read('server.js');
+  const handlers = ['sendCatalogSearch', 'handleModernMusicRoute'].map(name =>
+    source.match(new RegExp('^async function ' + name + '[(][^]*?^}', 'm'))[0]);
+  const rows = (provider, size, offset = 0) => Array.from({ length: size }, (_, i) => ({ provider, index: i + offset }));
+  const route = require('node:vm').runInNewContext(handlers.join('\n') + '\nhandleModernMusicRoute', {
+    requestBaseUrl: () => 'http://localhost/',
+    sendJSON: (res, body) => { res.body = body; },
+    modernProviderError: (_, err) => { throw err; },
+    musicProviders: {
+      spotifySearch: (_, size, offset) => rows('spotify', size, offset),
+      youtubeMusicSearch: (_, size) => rows('youtube-music', size),
+      youtubeVideoSearch: (_, size) => rows('youtube-video', size),
+    },
+  });
+  for (const provider of ['spotify', 'youtube-music', 'youtube-video']) {
+    const endpoint = '/api/' + provider + '/search';
+    for (const compact of [0, 1]) {
+      const url = new URL(endpoint + '?keywords=fixture&offset=10&limit=10&compact=' + compact, 'http://localhost');
+      const res = {};
+      assert.equal(await route({ method: 'GET' }, res, url, endpoint), true);
+      assert.equal(res.body.provider, provider);
+      assert.equal(res.body.songs.length, 10);
+      assert.deepEqual(res.body.songs[0], { provider, index: 10 });
+      assert.equal(res.body.nextOffset, 20);
+      assert.equal(res.body.hasMore, true);
+      assert.equal(res.body.result, compact ? undefined : res.body.songs);
+    }
+  }
 });
 
 test('panel opacity and update controls are registered in the visible task-first console', () => {

@@ -68,7 +68,7 @@ test('Spotify OAuth preserves its client id and catalogue search bypasses unrela
   assert.match(providers, /async function spotifyTokenRequest\(params\)[\s\S]*?if \(params && params\.client_id\) data\.clientId = String\(params\.client_id \|\| ''\)\.trim\(\)/);
   assert.match(providers, /provider:\s*'spotify',[\s\S]*?realProvider:\s*'spotify',[\s\S]*?source:\s*'spotify',[\s\S]*?type:\s*'spotify'/);
   assert.match(providers, /spotifyApi\(`\/search\?\$\{params\.toString\(\)\}`,[\s\S]*?ignoreRateLimit:\s*true,[\s\S]*?required:\s*true/);
-  assert.match(providers, /if \(params\.has\('market'\)[\s\S]*?params\.delete\('market'\)/);
+  assert.match(providers, /if \(!params\.has\('market'\)[^\n]+!== 400\) throw error;\s*params\.delete\('market'\)/);
 });
 
 
