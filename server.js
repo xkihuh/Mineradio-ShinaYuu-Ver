@@ -2612,9 +2612,174 @@ function mvResponseHeaders(up, mediaUrl, descriptor, range) {
   return headers;
 }
 
+// Only an unencrypted rendition selected by the provider can issue local
+// segment URLs. Keep signed upstream addresses entirely inside the server.
+const mvHlsPlaylists = new Map();
+const mvHlsKey = crypto.randomBytes(32);
+let mvHlsActive = 0;
+const MV_HLS_LIST_LIMIT = 2 * 1024 * 1024;
+
+function mvHlsUrl(input, base) {
+  if (!input || input.length > 16384 || /[\x00-\x20\x7f\\]|\{\$/.test(input)) throw new Error('MV_HLS_URL');
+  const u = new URL(input, base);
+  const trusted = /^(?:[a-z0-9-]+\.)*googlevideo\.com$/.test(u.hostname) ||
+    (u.hostname === 'www.youtube.com' && u.pathname.startsWith('/api/manifest/'));
+  if (!trusted || u.protocol !== 'https:' || u.username || u.password || u.port || u.hash) throw new Error('MV_HLS_URL');
+  return u.href;
+}
+
+async function openMvHls(input, descriptor, range, signal) {
+  let href = mvHlsUrl(input);
+  for (let hop = 0; hop <= 3; hop++) {
+    const headers = new Headers(audioProxyHeadersFor(href, range));
+    for (const [name, value] of Object.entries(descriptor.headers || {})) {
+      if (/^(user-agent|accept-language)$/i.test(name)) headers.set(name, value);
+    }
+    if (!range) headers.set('Accept-Encoding', 'identity');
+    const up = await fetch(href, { headers, signal, redirect: 'manual', credentials: 'omit' });
+    if (![301, 302, 303, 307, 308].includes(up.status)) return { up, href };
+    await up.body?.cancel();
+    href = mvHlsUrl(up.headers.get('location'), href);
+  }
+  throw new Error('MV_HLS_REDIRECT');
+}
+
+function rewriteMvHls(text, base, stream, descriptor) {
+  const lines = text.trim().split(/\r?\n/);
+  if (lines[0] !== '#EXTM3U' || lines.length > 20000) throw new Error('MV_HLS_PLAYLIST');
+  const parts = new Map();
+  const out = ['#EXTM3U'];
+  let pending = false, count = 0, bytes = 0;
+  function local(input) {
+    const target = mvHlsUrl(input, base);
+    bytes += Buffer.byteLength(target);
+    if (target === base || /\.m3u8(?:\?|$)/i.test(target) || bytes > MV_HLS_LIST_LIMIT || ++count > 4096) throw new Error('MV_HLS_LIMIT');
+    const id = crypto.createHmac('sha256', mvHlsKey).update(stream + '\n' + target).digest('base64url').slice(0, 24);
+    parts.set(id, target);
+    return '/api/mv-hls?stream=' + stream + '&part=' + id;
+  }
+  // Preserve structural tags only. Titles, comments and other metadata can
+  // contain raw links. Nested playlists and encrypted media are unsupported.
+  for (let i = 1; i < lines.length; i++) {
+    const line = lines[i].trim();
+    if (!line) continue;
+    if (!line.startsWith('#')) {
+      if (!pending) throw new Error('MV_HLS_PLAYLIST');
+      out.push(local(line));
+      pending = false;
+    } else if (/^#EXT-X-(?:KEY|SESSION-KEY|STREAM-INF|I-FRAME-STREAM-INF|MEDIA):/i.test(line)) {
+      if (line !== '#EXT-X-KEY:METHOD=NONE') throw new Error('MV_HLS_UNSUPPORTED');
+    } else if (line.startsWith('#EXT-X-MAP:')) {
+      const map = /^#EXT-X-MAP:(?:BYTERANGE="(\d+(?:@\d+)?)",)?URI="([^"]+)"(?:,BYTERANGE="(\d+(?:@\d+)?)")?$/.exec(line);
+      if (!map || (map[1] && map[3])) throw new Error('MV_HLS_MAP');
+      const range = map[1] || map[3];
+      out.push('#EXT-X-MAP:URI="' + local(map[2]) + '"' + (range ? ',BYTERANGE="' + range + '"' : ''));
+    } else if (line.startsWith('#EXTINF:')) {
+      const duration = /^#EXTINF:(\d+(?:\.\d*)?)(?:,|$)/.exec(line);
+      if (!duration || pending) throw new Error('MV_HLS_PLAYLIST');
+      out.push('#EXTINF:' + duration[1] + ',');
+      pending = true;
+    } else if (/^#EXT-X-(?:(?:VERSION|TARGETDURATION|MEDIA-SEQUENCE|DISCONTINUITY-SEQUENCE):\d+|PLAYLIST-TYPE:(?:VOD|EVENT)|BYTERANGE:\d+(?:@\d+)?|DISCONTINUITY|ENDLIST|INDEPENDENT-SEGMENTS|GAP)$/.test(line)) {
+      out.push(line);
+    }
+  }
+  if (pending || !out.some(line => line.startsWith('/api/'))) throw new Error('MV_HLS_PLAYLIST');
+  // Preserve one previous window for in-flight segments during live reloads.
+  const last = mvHlsPlaylists.get(stream);
+  for (const [key, item] of mvHlsPlaylists) if (item.expiresAt <= Date.now()) mvHlsPlaylists.delete(key);
+  mvHlsPlaylists.delete(stream);
+  mvHlsPlaylists.set(stream, { parts, previous: last?.url === descriptor.url ? last.parts : null,
+    url: descriptor.url, expiresAt: descriptor.expiresAt });
+  while (mvHlsPlaylists.size > 4) mvHlsPlaylists.delete(mvHlsPlaylists.keys().next().value);
+  return out.join('\n') + '\n';
+}
+
+async function proxyMvHls(req, res, url) {
+  const params = url.searchParams;
+  const stream = params.get('stream');
+  const part = params.get('part');
+  const fail = status => {
+    if (res.destroyed) return;
+    if (res.headersSent) res.destroy();
+    else res.writeHead(status, { 'Cache-Control': 'no-store' }).end();
+  };
+  if (req.method !== 'GET') return fail(405);
+  if (!stream || !/^[a-zA-Z0-9_-]{1,128}$/.test(stream) || params.size !== (part === null ? 1 : 2) ||
+      (part !== null && !/^[a-zA-Z0-9_-]{24}$/.test(part))) return fail(400);
+  const d = musicProviders.getYouTubeStreamDescriptor(stream);
+  if (d?.transport !== 'hls' || d.mediaKind !== 'video' || !d.videoId || !d.url || !(d.expiresAt > Date.now())) {
+    mvHlsPlaylists.delete(stream);
+    return fail(410);
+  }
+  const playlist = mvHlsPlaylists.get(stream);
+  const target = !part ? d.url : playlist?.url === d.url && (playlist.parts.get(part) || playlist.previous?.get(part));
+  if (!target) return fail(404);
+  const range = req.headers.range || '';
+  if (range && (!part || !/^bytes=\d{1,16}-\d{0,16}$/.test(range))) return fail(416);
+  if (mvHlsActive >= 12) return fail(429);
+  mvHlsActive++;
+  const controller = new AbortController();
+  const { signal } = controller;
+  const abort = () => controller.abort();
+  req.once('aborted', abort);
+  res.once('close', abort);
+  const timer = setTimeout(() => { abort(); fail(504); }, part ? 25000 : 12000);
+  try {
+    const { up, href } = await openMvHls(target, d, range, signal);
+    if (!up.ok) return fail([403, 404, 410, 416, 429].includes(up.status) ? up.status : 502);
+    const limit = part ? 96 * 1024 * 1024 : MV_HLS_LIST_LIMIT;
+    if (!up.body || Number(up.headers.get('content-length')) > limit) return fail(502);
+    let size = 0;
+    if (!part) {
+      if (up.status !== 200) return fail(502);
+      const chunks = [];
+      for await (const chunk of up.body) {
+        if ((size += chunk.length) > limit) return fail(502);
+        chunks.push(chunk);
+      }
+      const body = rewriteMvHls(Buffer.concat(chunks).toString('utf8'), href, stream, d);
+      res.writeHead(200, { 'Content-Type': 'application/vnd.apple.mpegurl', 'Cache-Control': 'no-store' });
+      return res.end(body);
+    }
+    if (up.status !== (range ? 206 : 200)) return fail(502);
+    const type = (up.headers.get('content-type') || '').split(';')[0].trim().toLowerCase();
+    if (type && !/^(?:video\/(?:mp2t|mp4|iso\.segment)|(?:application|binary)\/octet-stream)$/.test(type)) return fail(502);
+    const headers = mvResponseHeaders(up, href, d, range);
+    headers['Content-Type'] = type || 'application/octet-stream';
+    headers['X-Content-Type-Options'] = 'nosniff';
+    delete headers['Access-Control-Allow-Origin'];
+    headers['Cross-Origin-Resource-Policy'] = 'same-origin';
+    let prefix = Buffer.alloc(0);
+    for await (let chunk of up.body) {
+      if ((size += chunk.length) > limit || signal.aborted) return fail(502);
+      if (!res.headersSent) {
+        if (prefix.length) chunk = Buffer.concat([prefix, chunk]);
+        if (chunk.length < 10) { prefix = Buffer.from(chunk); continue; }
+        if (Buffer.from(chunk.subarray(0, 16)).toString().trimStart().startsWith('#EXTM3U')) return fail(502);
+        res.writeHead(up.status, headers);
+      }
+      if (!res.write(chunk)) await once(res, 'drain', { signal });
+    }
+    if (!size) return fail(502);
+    if (!res.headersSent) {
+      if (prefix.toString().trimStart().startsWith('#EXTM3U')) return fail(502);
+      res.writeHead(up.status, headers).end(prefix);
+    } else res.end();
+  } catch (_) {
+    if (!signal.aborted) fail(502);
+  } finally {
+    clearTimeout(timer);
+    req.off('aborted', abort);
+    res.off('close', abort);
+    abort();
+    mvHlsActive--;
+  }
+}
+
 async function proxyMvStream(req, res, url) {
   const token = url.searchParams.get('stream');
   let descriptor = token ? musicProviders.getYouTubeStreamDescriptor(token) : null;
+  if (descriptor?.transport === 'hls') return res.writeHead(400).end();
   let mediaUrl = token ? descriptor?.url : url.searchParams.get('url');
   if (!mediaUrl) {
     res.writeHead(token ? 410 : 400, { 'Content-Type': 'text/plain; charset=utf-8' });
@@ -4292,22 +4457,30 @@ async function handleModernMusicRoute(req, res, url, pn) {
       const quality = url.searchParams.get('quality') || 'auto';
       const refresh = url.searchParams.get('refresh') === '1';
       const compatibility = url.searchParams.get('compat') === '1';
-      const data = await musicProviders.resolveYouTubeVideoBackground(id, quality, { refresh, compatibility });
+      const options = { refresh, compatibility };
+      const avoid = url.searchParams.get('avoid') || '';
+      if (/^[a-zA-Z0-9_.-]{1,64}$/.test(avoid)) options.avoid = avoid;
+      if (url.searchParams.get('hls') === '1') options.hls = true;
+      const data = await musicProviders.resolveYouTubeVideoBackground(id, quality, options);
       // Only the local stream URL is needed by the video element. Keep
       // upstream cookies and signed query strings in the server's token map.
       const { headers, url: upstreamUrl, ...result } = data;
-      if (!result.proxyUrl && upstreamUrl) result.url = upstreamUrl;
+      if (result.transport === 'hls' && result.streamToken) result.proxyUrl = '/api/mv-hls?stream=' + encodeURIComponent(result.streamToken);
+      else if (!result.proxyUrl && upstreamUrl && result.transport !== 'hls') result.url = upstreamUrl;
       if (!res.destroyed) sendJSON(res, { ...result, loggedIn: false, mediaKind: 'video' });
     } catch (error) {
       if (res.destroyed) return;
-      console.error('[YouTubeBackgroundVideo]', error.code || error.name);
+      const code = /^(?:YOUTUBE|YTDLP|MV)_[A-Z0-9_]{1,64}$/.test(error.code || '') ? error.code : 'YOUTUBE_BACKGROUND_VIDEO_UNAVAILABLE';
+      const status = Number(error.status);
+      console.error('[YouTubeBackgroundVideo]', code);
       sendJSON(res, {
         url: null,
         proxyUrl: null,
         playable: false,
         reason: 'youtube_background_video_unavailable',
-        message: error.message || 'YouTube background video is unavailable.',
-      }, Number(error.status) || 500);
+        code,
+        message: 'YouTube background video is unavailable.',
+      }, Number.isInteger(status) && status >= 400 && status < 600 ? status : 500);
     }
     return true;
   }
@@ -5543,6 +5716,7 @@ const server = http.createServer(async (req, res) => {
   // Used by the muted now-playing YouTube MV background. Adaptive video-only
   // streams are preferred; a muted progressive MP4 is accepted only as a
   // compatibility fallback for uploads that expose no separate video stream.
+  if (pn === '/api/mv-hls') return proxyMvHls(req, res, url);
   if (pn === '/api/media') {
     await proxyMvStream(req, res, url);
     return;
@@ -5554,6 +5728,7 @@ const server = http.createServer(async (req, res) => {
     try {
       const streamToken = url.searchParams.get('stream') || '';
       const descriptor = streamToken ? musicProviders.getYouTubeStreamDescriptor(streamToken) : null;
+      if (descriptor?.transport === 'hls') return res.writeHead(400).end();
       const audioUrl = descriptor && descriptor.url || url.searchParams.get('url');
       if (!audioUrl) {
         res.writeHead(streamToken ? 410 : 400, { 'Content-Type': 'text/plain; charset=utf-8' });
