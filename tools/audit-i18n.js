@@ -65,6 +65,24 @@ function loadDictionary() {
   return { dictionary, source };
 }
 
+// A quote inside a regex (e.g. /what'?s/) isn't a string delimiter.
+// Only scan for a literal where an expression may start, never after an
+// identifier, a closing bracket or a numeric dividend.
+function regexEnd(source, start) {
+  const before = source.slice(Math.max(0, start - 40), start).trimEnd();
+  if (before && !/(?:[=(:,!&|?;{\[]|=>|\breturn)$/.test(before)) return -1;
+  let inClass = false;
+  for (let i = start + 1; i < source.length; i++) {
+    const c = source[i];
+    if (c === '\n' || c === '\r') return -1;
+    if (c === '\\') { i++; continue; }
+    if (c === '[') inClass = true;
+    if (c === ']') inClass = false;
+    if (c === '/' && !inClass) return i;
+  }
+  return -1;
+}
+
 function extractStringLiterals(source) {
   const values = [];
   let state = 'code';
@@ -84,6 +102,10 @@ function extractStringLiterals(source) {
     if (state === 'code') {
       if (ch === '/' && next === '/') { state = 'line-comment'; i += 2; continue; }
       if (ch === '/' && next === '*') { state = 'block-comment'; i += 2; continue; }
+      if (ch === '/') {
+        const end = regexEnd(source, i);
+        if (end > i) { i = end + 1; continue; }
+      }
       if (ch === '"' || ch === "'") { state = 'string'; quote = ch; start = i; buffer = ''; escaped = false; i += 1; continue; }
       if (ch === '`') { state = 'template'; quote = '`'; start = i; buffer = ''; escaped = false; i += 1; continue; }
       i += 1;
@@ -144,6 +166,18 @@ function translateToEnglish(value, dictionary, sortedKeys) {
   return output;
 }
 
+// Prompts and input matching tokens must keep their original spelling. Use
+// their syntactic context so the same text in a UI label still gets audited.
+function isNonDisplayLiteral(source, item, file) {
+  const prefix = source.slice(Math.max(0, item.index - 100), item.index);
+  if (file.endsWith('shinayuu-ai-v01.js')) return /label\.indexOf\($/.test(prefix);
+  if (file.endsWith('07-search.js')) return /(?:titles|artists): \[$/.test(prefix) && CJK_RE.test(item.value);
+  if (!file.endsWith(path.join('desktop', 'ai-core.js'))) return false;
+  if (/(?:const prompt = |system: |type: 'function', name: '[\w]+', description: )$/.test(prefix)) return true;
+  const start = source.indexOf('const instructions = [');
+  return start >= 0 && start < item.index && item.index < source.indexOf("].join(' ')", start);
+}
+
 function isSearchMatchingData(value, file) {
   if (!file.endsWith(path.join('05-playback', '07-search.js'))) return false;
   return CJK_RE.test(value) && (
@@ -174,7 +208,7 @@ function auditDynamicStrings(dictionary) {
     for (const item of extractStringLiterals(source)) {
       const value = item.value;
       if (!(CJK_RE.test(value) || VI_RE.test(value))) continue;
-      if (isCodeFragment(value) || isSearchMatchingData(value, file)) continue;
+      if (isNonDisplayLiteral(source, item, file) || isCodeFragment(value) || isSearchMatchingData(value, file)) continue;
       const translated = translateToEnglish(value, dictionary, sortedKeys);
       if (CJK_RE.test(translated) || VI_RE.test(translated)) {
         unresolved.push(`${path.relative(ROOT, file)}:${lineNumber(source, item.index)} ${value.replace(/\n/g, '\\n')}`);
