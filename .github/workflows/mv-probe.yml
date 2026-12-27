@@ -1,0 +1,19 @@
+name: Check MV iframe integration
+on:
+  push:
+    branches: [test/mv-probe-2.2.6]
+permissions:
+  contents: read
+jobs:
+  embed:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Check official YouTube embed with the production MV renderer
+        run: |
+          set -euo pipefail
+          npm install --ignore-scripts --prefix "$RUNNER_TEMP/mv-test" --no-fund --no-audit playwright@1.55.1
+          NODE_PATH="$RUNNER_TEMP/mv-test/node_modules" CHROMIUM_PATH="$(command -v google-chrome)" node probe.cjs
