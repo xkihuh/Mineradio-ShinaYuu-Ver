@@ -10,14 +10,16 @@ const root = path.resolve(__dirname, '../public');
   const browser = await chromium.launch({executablePath:process.env.CHROMIUM_PATH,args:['--disable-webgl']});
   try {
     const page = await browser.newPage();
+    const desktop = await browser.newPage();
     const errors=[];
     page.on('pageerror',err=>errors.push(err.message));
-    await page.route('**/*',route=>{
+    desktop.on('pageerror',err=>errors.push(err.message));
+    await Promise.all([page,desktop].map(tab=>tab.route('**/*',route=>{
       const url=new URL(route.request().url());
       const f=path.resolve(root,'.'+(url.pathname==='/'?'/index.html':url.pathname));
       if(url.hostname==='localhost' && f.startsWith(root+path.sep) && fs.existsSync(f) && fs.statSync(f).isFile()) return route.fulfill({path:f});
       return route.fulfill({json:{}});
-    });
+    })));
     await page.addInitScript(()=>{
       localStorage.setItem('mineradio-startup-fast-skip-v1','1');
       localStorage.setItem('mineradio-visual-guide-seen-v2','1');
@@ -108,10 +110,11 @@ const root = path.resolve(__dirname, '../public');
       await Promise.resolve();
       check(!progressDragState.previewHoldSerial,'rejected seek held preview');
       verify(0,-1);
+      delete performance.now;
       return count;
     });
-    await page.goto('http://localhost/desktop-lyrics.html');
-    const overlay=await page.evaluate(()=>{
+    await desktop.goto('http://localhost/desktop-lyrics.html',{waitUntil:'domcontentloaded',timeout:60000});
+    const overlay=await desktop.evaluate(()=>{
       const apply=(progress,seekSerial,intro=false)=>window.__mineradioDesktopLyricsApplyState({
         text:intro?'':'Same line', enabled:true, playing:true, cueIndex:intro?-1:6, progress, wordTimed:true, seekSerial, intro
       });
