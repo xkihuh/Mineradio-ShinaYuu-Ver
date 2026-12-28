@@ -18,6 +18,21 @@ async function run() {
   execFileSync('ffmpeg', ['-v','error','-f','lavfi','-i','testsrc2=size=320x180:rate=15',
     '-t','28','-g','15','-c:v','libvpx','-deadline','realtime','-an',file]);
   const bytes = fs.readFileSync(file);
+  const origin = 'https://fixture.googlevideo.com';
+  const hlsParts = [], lookups = [];
+  execFileSync('ffmpeg',['-v','error','-f','lavfi','-i','testsrc2=size=352x198:rate=15',
+    '-t','28','-g','30','-c:v','libx264','-preset','ultrafast','-an','-f','hls','-hls_time','2',
+    '-hls_list_size','0',path.join(data,'film.m3u8')]);
+  const fetchOriginal = global.fetch;
+  global.fetch = async (target, options) => {
+    const u = new URL(target);
+    if (u.hostname==='127.0.0.1') return fetchOriginal(target, options);
+    if (u.origin !== origin || !/^\/film(?:\d+\.ts|\.m3u8)$/.test(u.pathname)) throw Error('unexpected request');
+    hlsParts.push(u.pathname);
+    return new Response(fs.readFileSync(path.join(data, u.pathname.slice(1))),{
+      headers:{'content-type':u.pathname.endsWith('.ts')?'video/mp2t':'application/vnd.apple.mpegurl'}
+    });
+  };
   const ranges = [];
   upstream = http.createServer((req, res) => {
     const range = /^bytes=(\d+)-(\d*)$/.exec(req.headers.range || '');
@@ -43,6 +58,11 @@ async function run() {
   ctx.youtubeBrowserCookieBundle = async () => ({});
   ctx.ytDlpBrowserCookieSources = () => [];
   ctx.runChild = async (_,args) => {
+    if (args.some(arg => arg.includes('hlstest0001'))) {
+      const row = { format_id:'95', ext:'mp4', vcodec:'avc1', acodec:'none', width:352, height:198,
+        protocol:'m3u8_native', url:origin+'/film.m3u8' };
+      return { stdout:JSON.stringify({id:'hlstest0001',formats:[row]}) };
+    }
     if (args.some(arg => arg.includes('embedtest01'))) throw Error('offline');
     const format = { format_id:'243', ext:'webm', vcodec:'vp9', acodec:'none', width:320, height:180, fps:15,
       protocol:'http', url:'http://127.0.0.1:'+upstream.address().port+'/film', http_headers:{range:'bytes=1-3'} };
@@ -63,8 +83,9 @@ async function run() {
   page.on('pageerror', err => errors.push(err.message));
   await page.route('**/*', route => {
     const url = new URL(route.request().url());
+    if (url.pathname === '/api/youtube-video/song/video') lookups.push(url);
     if (url.origin === base && (!url.pathname.startsWith('/api/') ||
-        ['/api/media','/api/youtube-video/song/video'].includes(url.pathname))) return route.continue();
+        ['/api/media','/api/mv-hls','/api/youtube-video/song/video'].includes(url.pathname))) return route.continue();
     if (url.origin === 'https://www.youtube.com' && url.pathname.startsWith('/embed/')) {
       embeds.push(url.pathname);
       return route.fulfill({contentType:'text/html',body:`<!doctype html><script>
@@ -129,6 +150,22 @@ async function run() {
   await page.locator('#shinayuu-mv-background').evaluate(v=>v.style.display='');
   if(process.env.MV_PREVIEW) await page.screenshot({path:process.env.MV_PREVIEW});
   console.log('MV rendered, muted, decoded through token proxy and rewound to 1.5s');
+  await page.evaluate(()=>{ audio.paused=false; audio.currentTime=12; selectVideo('hlstest0001'); });
+  await page.waitForFunction(()=>{
+    const v=document.querySelector('#shinayuu-mv-background');
+    return document.body.classList.contains('shinayuu-mv-active') && v.videoWidth===352 && v.muted &&
+      !v.paused && Math.abs(v.currentTime-12)<1.5 && getComputedStyle(v).visibility==='visible';
+  });
+  await page.evaluate(()=>{audio.currentTime=2; audio.paused=true; audio.dispatchEvent(new Event('seeked'));});
+  await page.waitForFunction(()=>{
+    const v=document.querySelector('#shinayuu-mv-background');
+    return v.paused && !v.seeking && v.readyState>=2 && Math.abs(v.currentTime-2)<0.15;
+  });
+  assert(hlsParts.includes('/film.m3u8'));
+  assert(hlsParts.some(url=>url.endsWith('.ts')));
+  assert.equal(embeds.length,0);
+  if (process.env.HLS_PREVIEW) await page.screenshot({path:process.env.HLS_PREVIEW});
+  console.log('HLS playlist and segments decoded at 12s and rewound to 2s, audio untouched');
   await page.evaluate(()=>{ audio.paused=false; selectVideo('embedtest01'); });
   await page.waitForSelector('body.shinayuu-mv-embedded #shinayuu-mv-embed');
   assert.deepEqual(embeds,['/embed/embedtest01']);
@@ -136,6 +173,12 @@ async function run() {
   assert(await frame.evaluate(()=>cmds.some(m=>m.func==='mute')));
   await page.evaluate(()=>{ audio.currentTime=0.25; audio.dispatchEvent(new Event('seeked')); });
   await frame.waitForFunction(()=>cmds.some(m=>m.func==='seekTo'&&m.args[0]===0.25));
+  await frame.evaluate(()=>parent.postMessage(JSON.stringify({event:'onError',info:150}),location.ancestorOrigins[0]));
+  await page.waitForFunction(()=>document.querySelector('#shinayuu-mv-hint').textContent.includes('YT 150'));
+  assert.equal(await page.locator('#shinayuu-mv-embed').count(),0);
+  await page.locator('#shinayuu-mv-retry').click();
+  await page.waitForSelector('body.shinayuu-mv-embedded #shinayuu-mv-embed');
+  assert.equal(lookups.at(-1).searchParams.get('refresh'),'1');
   await page.locator('#shinayuu-mv-toggle').click();
   assert.equal(await page.locator('#shinayuu-mv-embed').count(),0);
   assert.deepEqual(errors,[]);

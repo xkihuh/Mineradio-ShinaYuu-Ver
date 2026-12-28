@@ -1556,7 +1556,7 @@ function saveYoutubeStreamDescriptor(descriptor) {
   const token = randomUrlSafe(24);
   youtubeStreamTokens.set(token, {
     ...descriptor,
-    expiresAt: Date.now() + STREAM_TOKEN_TTL,
+    expiresAt: Date.now() + (descriptor.transport === 'hls' ? 2 * 60 * 60 * 1000 : STREAM_TOKEN_TTL),
   });
   return token;
 }
@@ -1681,7 +1681,7 @@ function ytDlpAuthRecoveryError(error) {
 
 function ytDlpClientFallbackError(error) {
   const message = String(error && (error.stderr || error.message) || '').toLowerCase();
-  return ytDlpAuthRecoveryError(error)
+  return message === 'mv_no_direct_format' || ytDlpAuthRecoveryError(error)
     || /no video formats found|requested format is not available|only images are available|player response playability status|this video is not available|streaming data not available|no audio formats|format is not available|unplayable|po token|http error 403|forbidden|nsig|signature extraction|challenge solving|javascript runtime/.test(message);
 }
 
@@ -1813,12 +1813,15 @@ async function runYtDlpWithAuthRecovery(engine, args, options = {}) {
   const runOptions = { ...options };
   delete runOptions.purpose;
   delete runOptions.deadlineAt;
+  delete runOptions.mvId;
   const strategies = ytDlpAuthStrategies(cookieBundle, purpose);
   const tried = [];
   let lastError = null;
   for (let index = 0; index < strategies.length; index += 1) {
     const strategy = strategies[index];
     if (index > 0 && lastError && !ytDlpClientFallbackError(lastError)) break;
+    if (purpose === 'video' && lastError?.message === 'MV_NO_DIRECT_FORMAT' &&
+        !strategy.key.startsWith('video:public:')) break;
     // MV has a single wall-clock budget across all attempts. Leave time
     // for the independent playback provider before the renderer gives up.
     const remaining = options.deadlineAt ? options.deadlineAt - Date.now() : Infinity;
@@ -1830,6 +1833,20 @@ async function runYtDlpWithAuthRecovery(engine, args, options = {}) {
         timeoutMs: Math.min(remaining, Number(options.timeoutMs || 70000),
           strategy.key.startsWith('browser:') ? 42000 : Infinity),
       });
+      if (purpose === 'video') {
+        // Process success does not guarantee the response has playable video.
+        let info;
+        try { info = JSON.parse(result.stdout); } catch (_) {}
+        const rows = rememberMvRenditions(options.mvId, info);
+        if (!rows.some(usableVideoFormat)) {
+          // Try a second source before settling on an HLS-only response.
+          if (index > 0 && rows.some(isClearHlsRendition)) {
+            lastError = new Error('MV_NO_DIRECT_FORMAT');
+            break;
+          }
+          throw new Error('MV_NO_DIRECT_FORMAT');
+        }
+      }
       youtubeYtDlpAuthFailures.delete(strategy.key);
       youtubeYtDlpAuthPreference = { key: strategy.key, expiresAt: Date.now() + 30 * 60 * 1000 };
       youtubeYtDlpLastAuthDiagnostics = { mode: strategy.key, tried, updatedAt: Date.now() };
@@ -2244,6 +2261,7 @@ async function youtubeAudioViaYtDlp(videoId, quality = '', options = {}) {
   try { info = JSON.parse(result.stdout); }
   catch (_) { throw new Error('yt-dlp returned invalid metadata'); }
   cacheYouTubeYtDlpInfo(videoId, info);
+  if (String(info.id || '') === String(videoId)) rememberMvRenditions(videoId, info);
   const selected = Array.isArray(info.requested_downloads) && info.requested_downloads[0] || info;
   const directUrl = String(selected.url || info.url || '').trim();
   if (!directUrl) throw new Error('yt-dlp did not return an audio URL');
@@ -2364,7 +2382,70 @@ function usableVideoFormat(format) {
   return !!codec || /^video\//.test(mime) || (Number(format.height) > 0 && Number(format.width) > 0);
 }
 
+// The playback response can already contain a matching video rendition. Keep
+// only video rows for a few tracks, never the audio resource or full metadata.
+const recentMvSources = new Map();
+
+function isClearHlsRendition(row) {
+  if (!row || row.has_drm || row.vcodec === 'none' || !/^m3u8(?:_native)?$/i.test(row.protocol || '')) return false;
+  if (!(Number(row.height) > 0) || !row.url) return false;
+  try {
+    const u = new URL(row.url);
+    if (u.protocol !== 'https:' || u.port || u.username || u.password) return false;
+    if (!/(^|\.)googlevideo\.com$/.test(u.hostname) &&
+        !(u.hostname === 'www.youtube.com' && u.pathname.startsWith('/api/manifest/'))) return false;
+    const expires = u.searchParams.get('expire') || /\/expire\/(\d+)/.exec(u.pathname)?.[1];
+    return !expires || Number(expires) * 1000 > Date.now() + 30000;
+  } catch (_) { return false; }
+}
+
+function rememberMvRenditions(id, info) {
+  if (!id || !info || (info.id && info.id !== id)) return [];
+  const rows = [info.requested_downloads, info.requested_formats, info.formats]
+    .flatMap(list => Array.isArray(list) ? list : []).concat(info);
+  const entry = recentMvSources.get(id) || {};
+  for (const [kind, filter] of [['direct', usableVideoFormat], ['hls', isClearHlsRendition]]) {
+    const urls = new Set();
+    const valid = rows.filter(row => filter(row) && !urls.has(row.url) && urls.add(row.url));
+    if (!valid.length) continue;
+    entry[kind] = { until: Date.now() + 10 * 60 * 1000, formats: valid.slice(0, 96).map(row => ({
+      url: row.url, protocol: row.protocol, ext: row.ext, mime_type: row.mime_type,
+      vcodec: row.vcodec, acodec: row.acodec, width: row.width, height: row.height, fps: row.fps,
+      tbr: row.tbr, format_id: row.format_id, format_note: row.format_note, dynamic_range: row.dynamic_range,
+      http_headers: { ...info.http_headers, ...row.http_headers }
+    })) };
+  }
+  if (entry.direct || entry.hls) {
+    recentMvSources.delete(id);
+    recentMvSources.set(id, entry);
+    while (recentMvSources.size > 12) recentMvSources.delete(recentMvSources.keys().next().value);
+  }
+  return rows;
+}
+
+function knownMvStream(id, quality, options, hls = false, requireTier = false) {
+  const entry = recentMvSources.get(id)?.[hls ? 'hls' : 'direct'];
+  if (!entry || entry.until <= Date.now()) return null;
+  const formats = entry.formats.filter(row =>
+    (!options.avoid || String(row.format_id) !== options.avoid) && (hls ? isClearHlsRendition(row) : usableVideoFormat(row)));
+  const descriptor = videoDescriptorForRows(formats, {}, id, quality, options);
+  if (!descriptor || (requireTier && descriptor.height !== youtubeBackgroundVideoLimits(quality).height)) return null;
+  descriptor.requestedQuality = normalizeBackgroundVideoQuality(quality);
+  if (hls) {
+    descriptor.transport = 'hls';
+    descriptor.mimeType = 'application/vnd.apple.mpegurl';
+  }
+  const result = playbackResultFromYouTubeDescriptor(descriptor, hls ? 'youtube-hls' : 'youtube-playback-video');
+  result.proxyUrl = (hls ? '/api/mv-hls?stream=' : '/api/media?stream=') + encodeURIComponent(result.streamToken);
+  return { ...result, provider: 'youtube', playbackProvider: 'youtube', muted: true, playable: true,
+    hasHlsFallback: !hls && !!recentMvSources.get(id)?.hls?.formats.some(isClearHlsRendition) };
+}
+
 function chooseVideoRow(rows, quality, options) {
+  if (options.avoid) {
+    const alternatives = rows.filter(row => String(row.format_id ?? row.itag) !== options.avoid);
+    if (alternatives.length) rows = alternatives;
+  }
   const limits = youtubeBackgroundVideoLimits(quality);
   const compatibility = !!options.compatibility;
   // Retry conservative SDR formats instead of selecting the same high-rate
@@ -2433,6 +2514,10 @@ function chooseVideoRow(rows, quality, options) {
 
 function youtubeCachedVideoDescriptor(info, videoId, quality, options = {}) {
   const formats = (Array.isArray(info?.formats) ? info.formats : []).filter(usableVideoFormat);
+  return videoDescriptorForRows(formats, info, videoId, quality, options);
+}
+
+function videoDescriptorForRows(formats, info, videoId, quality, options) {
   const selected = chooseVideoRow(formats, quality, options);
   if (!selected) return null;
   const availableMaxHeight = formats.reduce((best, format) => Math.max(best, Number(format.height || 0)), 0);
@@ -2494,9 +2579,8 @@ async function youtubeVideoViaYtDlp(videoId, quality = 'auto', options = {}) {
   const refresh = !!(options && options.refresh);
   const cachedDescriptor = refresh ? null : cachedYouTubeVideoDescriptor(videoId, quality, options);
   if (cachedDescriptor) return playbackResultFromYouTubeDescriptor(cachedDescriptor, 'yt-dlp-video-cache');
-  // Do not reuse metadata cached by the audio resolver: its auth client is
-  // intentionally audio-first and may expose only a low-resolution subset of
-  // video formats. MV quality requires a fresh video-purpose extraction.
+  // Dedicated extraction for MAX and missing fixed tiers. Only explicit
+  // video renditions are eligible for reuse by the outer resolver.
   // A refresh inside /api/media has less time than a standalone lookup.
   // Allocate up to two thirds of its remaining budget to the primary engine.
   const now = Date.now();
@@ -2508,6 +2592,7 @@ async function youtubeVideoViaYtDlp(videoId, quality = 'auto', options = {}) {
   const nodeRuntime = findNodeRuntime();
   const result = await withinMvDeadline(runYtDlpWithAuthRecovery(engine, ytDlpVideoArgs(videoId, quality, options), {
     purpose: 'video',
+    mvId: String(videoId),
     deadlineAt,
     maxOutput: 24 * 1024 * 1024,
     env: ytDlpRuntimeEnv(nodeRuntime),
@@ -5155,12 +5240,13 @@ async function youtubeVideoViaInnertube(videoId, quality = 'auto', options = {})
   if (deadlineAt <= Date.now()) throw new Error('MV_RESOLVER_TIMEOUT');
   const yt = await withinMvDeadline(getYouTubeClient(), deadlineAt);
   const request = { type: 'video', quality: 'best', format: 'any' };
+  let info;
   // youtubei matches quality_label exactly. An Auto/2160p request used to
   // fail even on a normal 1080p upload. For fixed tiers and compatibility
   // retries, select an available itag using the same limits as the main path.
   let availableMaxHeight = 0;
   if ((mode !== 'max' || options.compatibility) && typeof yt.getBasicInfo === 'function') {
-    const info = await withinMvDeadline(yt.getBasicInfo(id), deadlineAt);
+    info = await withinMvDeadline(yt.getBasicInfo(id), deadlineAt);
     const data = info?.streaming_data;
     const rows = [...(data?.adaptive_formats || []), ...(data?.formats || [])]
       .filter(row => row && row.itag && row.has_video !== false && /^video\//i.test(row.mime_type || ''))
@@ -5174,7 +5260,15 @@ async function youtubeVideoViaInnertube(videoId, quality = 'auto', options = {})
     if (choice) request.itag = choice.itag;
     availableMaxHeight = rows.reduce((best, row) => Math.max(best, Number(row.height || 0)), 0);
   }
-  const format = await withinMvDeadline(yt.getStreamingData(id, request), deadlineAt);
+  // Same library player and session as getStreamingData, without fetching
+  // the format list twice on a fixed-quality request.
+  let format;
+  if (info && typeof info.chooseFormat === 'function' && yt.session?.player) {
+    format = info.chooseFormat(request);
+    format.url = await withinMvDeadline(format.decipher(yt.session.player), deadlineAt);
+  } else {
+    format = await withinMvDeadline(yt.getStreamingData(id, request), deadlineAt);
+  }
   const directUrl = String(format?.url || '').trim();
   if (!usableVideoFormat(format) || format.has_video === false) throw new Error('youtubei.js returned no direct video URL');
   const descriptor = {
@@ -5208,9 +5302,23 @@ async function resolveYouTubeVideoBackground(videoId, quality = 'auto', options 
   }
   const mode = normalizeBackgroundVideoQuality(quality);
 
-  // Keep MV resolution on the same authoritative yt-dlp path as audio. This
-  // avoids returning a video URL from a different Innertube client that the
-  // target Chromium media stack may not be able to decode.
+  if (options.refresh && !options.compatibility && !options.deadlineAt && !options.hls) recentMvSources.delete(id);
+  if (options.hls) {
+    const stream = knownMvStream(id, quality, options, true);
+    if (stream) return stream;
+    throw Object.assign(new Error('MV_HLS_UNAVAILABLE'), {code: 'MV_HLS_UNAVAILABLE', status: 404});
+  }
+  // MAX still gets a dedicated quality search. For a fixed tier the current
+  // track may already supply a matching rendition without a second process.
+  if (!options.refresh && !options.compatibility && mode !== 'max') {
+    const stream = knownMvStream(id, quality, options, false, true);
+    if (stream) return stream;
+  }
+  if (options.compatibility && options.avoid && !options.deadlineAt) {
+    const alternate = knownMvStream(id, quality, options);
+    if (alternate) return alternate;
+  }
+
   let ytDlpError = null;
   try {
     const stream = await youtubeVideoViaYtDlp(id, quality, options);
@@ -5229,6 +5337,7 @@ async function resolveYouTubeVideoBackground(videoId, quality = 'auto', options 
     }));
     return {
       ...stream,
+      hasHlsFallback: !!recentMvSources.get(id)?.hls?.formats.some(isClearHlsRendition),
       proxyUrl: stream.streamToken ? `/api/media?stream=${encodeURIComponent(stream.streamToken)}` : stream.proxyUrl,
       provider: 'youtube',
       playbackProvider: 'youtube',
@@ -5240,6 +5349,12 @@ async function resolveYouTubeVideoBackground(videoId, quality = 'auto', options 
     };
   } catch (error) {
     ytDlpError = error;
+  }
+
+  if (!options.deadlineAt) {
+    const alternative = (!options.refresh && knownMvStream(id, quality, options)) ||
+      knownMvStream(id, quality, options, true);
+    if (alternative) return alternative;
   }
 
   // Keep a second independent source available even on compatibility retry.
@@ -5263,6 +5378,7 @@ async function resolveYouTubeVideoBackground(videoId, quality = 'auto', options 
     }));
     return {
       ...stream,
+      hasHlsFallback: !!recentMvSources.get(id)?.hls?.formats.some(isClearHlsRendition),
       proxyUrl: stream.streamToken ? `/api/media?stream=${encodeURIComponent(stream.streamToken)}` : stream.proxyUrl,
       provider: 'youtube',
       playbackProvider: 'youtube',

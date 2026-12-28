@@ -14,6 +14,13 @@
   };
   var copy = {
     vi: {
+      mvRestricted: 'YouTube không cho phép nhúng video này.',
+      mvRemoved: 'Video riêng tư hoặc đã bị xóa.',
+      mvBlocked: 'YouTube chưa cho phép tự phát. Nhấn Thử lại.',
+      mvTimeout: 'Trình phát YouTube không phản hồi.',
+      mvIdentity: 'YouTube không xác nhận được nguồn phát.',
+      mvHls: 'Đang tải video HLS…',
+      mvHlsReady: 'Đang phát video HLS theo nhạc.',
       mvWait: 'Hãy phát một bài YouTube Music hoặc YouTube Video để xem MV.', mvLoading: 'Đang tải video…', mvReady: 'Đang hiển thị video của bài hiện tại.', mvFailed: 'Video không khả dụng trong ứng dụng.',
       mvCompat: 'Đang thử định dạng video khác…', mvEmbedding: 'Đang mở trình phát YouTube…',
       mvEmbedded: 'Đang dùng trình phát YouTube. Chất lượng do YouTube chọn.',
@@ -30,6 +37,13 @@
       runtime: 'ShinaYuu Music 2.0', tools: 'Tính năng ShinaYuu', localCount: '{n} bài cục bộ', mediaCount: '{n} tệp nền', mediaApplied: 'Đã áp dụng nền đa phương tiện.', mediaMissing: 'Không thể mở tệp nền này.', updateUnknown: 'Chưa kiểm tra', updateNotConfigured: 'Chưa cấu hình nguồn cập nhật'
     },
     en: {
+      mvRestricted: 'YouTube does not allow this video to be embedded.',
+      mvRemoved: 'This video is private or has been removed.',
+      mvBlocked: 'YouTube blocked autoplay. Select Retry.',
+      mvTimeout: 'The YouTube player did not respond.',
+      mvIdentity: 'YouTube could not verify the player origin.',
+      mvHls: 'Loading HLS video…',
+      mvHlsReady: 'Playing HLS video in sync with audio.',
       mvWait: 'Play a YouTube Music track or YouTube video to see its MV.', mvLoading: 'Loading video…', mvReady: 'Showing the video for this track.', mvFailed: 'Video unavailable in the app.',
       mvCompat: 'Trying another video format…', mvEmbedding: 'Opening the YouTube player…',
       mvEmbedded: 'Using the YouTube player with automatic video quality.',
@@ -434,7 +448,10 @@
   function showMvStatus(key) {
     state.mv.status = key;
     var hint = byId('shinayuu-mv-hint');
-    if (hint && hint.textContent !== t(key)) hint.textContent = t(key);
+    var message = t(key);
+    if (key === 'mvFailed' && state.mv.failure) message = state.mv.failure;
+    if (key === 'mvReady' && state.mv.hls) message = t('mvHlsReady');
+    if (hint && hint.textContent !== message) hint.textContent = message;
     var recovery = byId('shinayuu-mv-recovery');
     if (!recovery) return;
     var id = videoIdForSong(currentSong());
@@ -463,6 +480,11 @@
     var video = ensureMvVideo();
     if (!video) return;
     video.onerror = null;
+    if (state.mv.hls) {
+      var hls = state.mv.hls;
+      state.mv.hls = null;
+      hls.destroy();
+    }
     delete video.dataset.videoId;
     if (!video.hasAttribute('src')) return;
     try { video.pause(); } catch (_) {}
@@ -470,11 +492,13 @@
     try { video.load(); } catch (_) {}
   }
   function descriptorCacheKey(id) { return [id, state.mv.quality].join('|'); }
-  async function fetchMvDescriptor(videoId, refresh, compatibility, signal) {
-    var key = descriptorCacheKey(videoId) + (compatibility ? '|compat' : '');
+  async function fetchMvDescriptor(videoId, refresh, compatibility, signal, avoid, hlsOnly) {
+    var key = descriptorCacheKey(videoId) + (hlsOnly ? '|hls' : compatibility ? '|compat' : '');
     var cached = state.mv.descriptorCache[key];
     if (!refresh && cached && Date.now() - cached.at < 8 * 60 * 1000) return cached.value;
     var url = '/api/youtube-video/song/video?id=' + encodeURIComponent(videoId) + '&quality=' + encodeURIComponent(state.mv.quality) + (refresh ? '&refresh=1' : '') + (compatibility ? '&compat=1' : '');
+    if (avoid && !hlsOnly) url += '&avoid=' + encodeURIComponent(avoid);
+    if (hlsOnly) url += '&hls=1';
     var request = new AbortController();
     function abort() { request.abort(); }
     if (signal.aborted) throw new Error('MV_CANCELLED');
@@ -487,7 +511,7 @@
       clearTimeout(timeout);
       signal.removeEventListener('abort', abort);
     }
-    if (signal.aborted || !response.ok || !data || data.playable === false || !(data.proxyUrl || data.url)) throw new Error(data && (data.message || data.error) || 'MV_UNAVAILABLE');
+    if (signal.aborted || !response.ok || !data || data.playable === false || !(data.proxyUrl || data.url)) throw new Error(data && data.code || 'MV_UNAVAILABLE');
     var entries = Object.keys(state.mv.descriptorCache);
     if (entries.length >= 24) delete state.mv.descriptorCache[entries[0]];
     state.mv.descriptorCache[key] = { at: Date.now(), value: data };
@@ -499,7 +523,24 @@
     if (provider !== 'youtube' && provider !== 'youtube-video') return '';
     return String(song.youtubeId || song.videoId || song.id || song.mid || '').trim();
   }
-  function loadMvFrame(video, src, signal) {
+  // This decoder is loaded only on a real HLS fallback. All manifests and
+  // segments come from the local, token-scoped, same-origin proxy.
+  var hlsLibrary;
+  function loadMvHls() {
+    if (hlsLibrary) return hlsLibrary;
+    hlsLibrary = new Promise(function (resolve, reject) {
+      var script = document.createElement('script');
+      script.src = '/js/vendor/hls.light-1.6.15.min.js';
+      script.onload = function () {
+        if (window.Hls && window.Hls.isSupported()) resolve(window.Hls);
+        else reject(new Error('HLS_UNSUPPORTED'));
+      };
+      script.onerror = function () { reject(new Error('HLS_LOAD')); };
+      document.head.appendChild(script);
+    }).catch(function (error) { hlsLibrary = null; throw error; });
+    return hlsLibrary;
+  }
+  function loadMvFrame(video, src, signal, Hls) {
     return new Promise(function (resolve, reject) {
       var timer = setTimeout(fail, 15000);
       function cleanup() {
@@ -519,8 +560,25 @@
       video.addEventListener('loadeddata', ready, { once: true });
       video.addEventListener('error', fail, { once: true });
       video.muted = true;
-      video.src = src;
-      video.load();
+      if (!Hls) {
+        video.src = src;
+        video.load();
+        return;
+      }
+      if (!/^\/api\/mv-hls\?stream=[\w-]+$/.test(src)) return fail();
+      var hls = state.mv.hls = new Hls({
+        startPosition: mvClock().seconds, maxBufferLength: 16, maxMaxBufferLength: 30,
+        maxBufferSize: 24 * 1024 * 1024, backBufferLength: 8, enableWorker: true
+      });
+      hls.on(Hls.Events.ERROR, function (_, detail) {
+        if (!detail.fatal || signal.aborted || state.mv.hls !== hls) return;
+        if (video.onerror) video.onerror();
+        else fail();
+      });
+      hls.on(Hls.Events.MEDIA_ATTACHED, function () {
+        if (!signal.aborted && state.mv.hls === hls) hls.loadSource(src);
+      });
+      hls.attachMedia(video);
     });
   }
   function mvClock() {
@@ -538,7 +596,7 @@
   // Use YouTube's separate cross-origin player when the raw stream is not
   // available. Never inject provider scripts into the desktop document.
   function startEmbeddedMv(videoId, signal, failed) {
-    if (!/^[a-zA-Z0-9_-]{11}$/.test(videoId)) return failed();
+    if (!/^[a-zA-Z0-9_-]{11}$/.test(videoId)) return failed('INVALID_ID');
     var origin = 'https://www.youtube.com';
     var url = new URL('/embed/' + videoId, origin);
     url.search = new URLSearchParams({
@@ -586,7 +644,8 @@
       var data;
       try { data = typeof event.data === 'string' ? JSON.parse(event.data) : event.data; } catch (_) { return; }
       if (!data || typeof data !== 'object') return;
-      if (data.event === 'onError' || data.event === 'onAutoplayBlocked') return failed();
+      if (data.event === 'onError') return failed(Number(data.info) || 'PLAYER');
+      if (data.event === 'onAutoplayBlocked') return failed('AUTOPLAY');
       var info = data.info || {};
       if (!ready && (data.event === 'onReady' || data.event === 'initialDelivery')) {
         ready = true;
@@ -623,14 +682,14 @@
     window.addEventListener('message', receive);
     signal.addEventListener('abort', dispose, { once: true });
     frame.onload = listen;
-    frame.onerror = failed;
+    frame.onerror = function () { failed('NETWORK'); };
     var handshake = setInterval(listen, 400);
-    var deadline = setTimeout(failed, 15000);
+    var deadline = setTimeout(function () { failed('TIMEOUT'); }, 20000);
     frame.src = url.href;
     var stage = byId('canvas-container');
     stage.parentNode.insertBefore(frame, stage);
   }
-  function updateMvForCurrentTrack(force, embedOnly) {
+  function updateMvForCurrentTrack(force, embedOnly, refresh) {
     if (!state.mv.enabled) return;
     var videoId = videoIdForSong(currentSong());
     if (!videoId) {
@@ -649,39 +708,53 @@
       return state.mv.enabled && token === state.mv.requestToken && !controller.signal.aborted &&
         videoIdForSong(currentSong()) === videoId;
     }
-    function fail() {
+    state.mv.failure = '';
+    var directCode = '';
+    var hlsAvailable = false;
+    function fail(code) {
       if (!current()) return;
       stopMvVideo();
       state.mv.currentKey = key;
+      var reason = ({ 101: 'mvRestricted', 150: 'mvRestricted', 100: 'mvRemoved', 153: 'mvIdentity',
+        TIMEOUT: 'mvTimeout', NETWORK: 'mvTimeout', AUTOPLAY: 'mvBlocked' })[code] || 'mvFailed';
+      var detail = [directCode, code && 'YT ' + code].filter(Boolean).join(' · ');
+      state.mv.failure = t(reason) + (detail ? ' (' + detail + ')' : '');
       showMvStatus('mvFailed');
-      toast(t('mvFailed'));
+      toast(state.mv.failure);
     }
     function usePlayer() {
       if (!current()) return;
       clearDirectMv();
       startEmbeddedMv(videoId, controller.signal, fail);
     }
-    async function attempt(compat) {
+    async function attempt(compat, avoid, hlsOnly) {
       if (!video) return fail();
       clearDirectMv();
-      showMvStatus(compat ? 'mvCompat' : 'mvLoading');
+      showMvStatus(hlsOnly ? 'mvHls' : compat ? 'mvCompat' : 'mvLoading');
       var descriptor;
       var recovering = false;
-      function recover() {
+      function recover(error) {
         if (!current() || recovering) return;
         recovering = true;
-        delete state.mv.descriptorCache[key + (compat ? '|compat' : '')];
-        // A failed resolver already tried both sources. Only request an
-        // alternate codec when the browser actually received a stream.
-        if (compat || !descriptor) return usePlayer();
-        return attempt(true);
+        var isHls = hlsOnly || (descriptor && descriptor.transport === 'hls');
+        var errorCode = String(error && error.message || '');
+        directCode = isHls ? 'HLS' : descriptor ? 'MEDIA ' + Number(video.error && video.error.code || 0) :
+          errorCode === 'YOUTUBE_AUTH_REQUIRED' ? 'AUTH' : error && error.name === 'AbortError' ? 'TIMEOUT' : 'SOURCE';
+        delete state.mv.descriptorCache[key + (hlsOnly ? '|hls' : compat ? '|compat' : '')];
+        if (isHls) return usePlayer();
+        if (!compat && descriptor) return attempt(true, descriptor.formatId);
+        if (hlsAvailable) return attempt(false, '', true);
+        return usePlayer();
       }
       try {
-        descriptor = await fetchMvDescriptor(videoId, compat, compat, controller.signal);
+        descriptor = await fetchMvDescriptor(videoId, !!refresh || compat || hlsOnly, compat, controller.signal, avoid, hlsOnly);
+        if (!current()) return;
+        hlsAvailable = hlsAvailable || !!descriptor.hasHlsFallback;
+        var Hls = descriptor.transport === 'hls' ? await loadMvHls() : null;
         if (!current()) return;
         video.dataset.videoId = videoId;
         video.dataset.compatibility = compat ? '1' : '0';
-        await loadMvFrame(video, descriptor.proxyUrl || descriptor.url, controller.signal);
+        await loadMvFrame(video, descriptor.proxyUrl || descriptor.url, controller.signal, Hls);
         if (!current()) return;
         video.onerror = recover;
         state.mv.lastFrameAt = performance.now();
@@ -689,8 +762,8 @@
         document.body.classList.add('shinayuu-mv-active');
         showMvStatus('mvReady');
         syncMvPlayback(true);
-      } catch (_) {
-        return recover();
+      } catch (error) {
+        return recover(error);
       }
     }
     if (embedOnly) return usePlayer();
@@ -1199,7 +1272,7 @@
       mvRow.insertAdjacentHTML('beforeend', '<div id="shinayuu-mv-recovery" hidden><button type="button" class="fx-mini-btn ghost" id="shinayuu-mv-use-player"></button><button type="button" class="fx-mini-btn ghost" id="shinayuu-mv-retry"></button><a id="shinayuu-mv-open" target="_blank" rel="noopener noreferrer"></a></div>');
       bgRow.insertAdjacentElement('afterend', mvRow);
       byId('shinayuu-mv-use-player').onclick = function () { updateMvForCurrentTrack(true, true); };
-      byId('shinayuu-mv-retry').onclick = function () { updateMvForCurrentTrack(true); };
+      byId('shinayuu-mv-retry').onclick = function () { updateMvForCurrentTrack(true, false, true); };
       byId('shinayuu-mv-mark').onclick = byId('shinayuu-mv-toggle').onclick = function () { setMvEnabled(!state.mv.enabled); };
       Array.prototype.forEach.call(mvRow.querySelectorAll('[data-shinayuu-mv-quality]'), function (button) { button.onclick = function () { setMvQuality(button.getAttribute('data-shinayuu-mv-quality')); }; });
       Array.prototype.forEach.call(mvRow.querySelectorAll('[data-shinayuu-mv-mode]'), function (button) { button.onclick = function () { setMvMode(button.getAttribute('data-shinayuu-mv-mode')); }; });

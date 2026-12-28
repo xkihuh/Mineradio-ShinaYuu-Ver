@@ -181,3 +181,77 @@ test('A direct WebM within the requested tier outranks an oversized AVC stream',
   assert.equal(result.height, 720);
   assert.equal(result.mimeType, 'video/webm');
 });
+
+const hlsRow = { ...avc, url: 'https://manifest.googlevideo.com/api/manifest/hls_playlist/95/index.m3u8',
+  protocol: 'm3u8_native', format_id: '95' };
+
+test('HLS-only first result cannot suppress a later direct source', async () => {
+  const f = fixture({id, formats:[hlsRow]});
+  const run = f.ctx.runChild;
+  f.ctx.runChild = async (...args) => {
+    const result = await run(...args);
+    f.input = {id, formats:[avc]};
+    return result;
+  };
+  const stream = await f.api.resolveYouTubeVideoBackground(id, 'fhd');
+  assert.equal(f.calls.length, 2);
+  assert.equal(stream.url, avc.url);
+  assert.equal(stream.hasHlsFallback, true);
+  const second = await f.api.resolveYouTubeVideoBackground(id, 'fhd', {hls:true});
+  assert.equal(second.transport, 'hls');
+  assert.equal(f.calls.length, 2);
+});
+
+test('A valid clear HLS rendition uses a scoped loader, never the single-file proxy', async () => {
+  const f = fixture({id, formats:[hlsRow]});
+  const stream = await f.api.resolveYouTubeVideoBackground(id, 'max');
+  assert.equal(f.calls.length, 2);
+  assert.equal(stream.proxyUrl, '/api/mv-hls?stream=' + stream.streamToken);
+  assert.equal(f.api.getYouTubeStreamDescriptor(stream.streamToken).transport, 'hls');
+  f.advance(13 * 60000);
+  assert.equal(f.api.getYouTubeStreamDescriptor(stream.streamToken).videoId, id);
+  await assert.rejects(f.api.resolveYouTubeVideoBackground('other', 'fhd', {hls:true}));
+});
+
+test('HLS rejects unrelated IDs, malformed hosts, expired, encrypted and non-video choices', async () => {
+  for (const input of [
+    {id:'other',formats:[hlsRow]}, {...hlsRow,has_drm:true}, {...hlsRow,vcodec:'none'},
+    {...hlsRow,url:'https://googlevideo.com.example.com/not-allowed'},
+    {...hlsRow,url:'http://manifest.googlevideo.com/test.m3u8'},
+    {...hlsRow,url:hlsRow.url+'?expire=10'}
+  ]) {
+    await assert.rejects(fixture(input).api.resolveYouTubeVideoBackground(id,'fhd'));
+  }
+});
+
+test('Valid video siblings start immediately and a compatibility retry avoids the failed format', async () => {
+  const f = fixture(new Error('unexpected'));
+  const smaller = {...avc,format_id:'136',height:720,width:1280,url:url('smaller.mp4')};
+  f.ctx.rememberMvRenditions(id,{id,formats:[avc,smaller,{...avc,vcodec:'none',url:url('audio')}]});
+  const result = await f.api.resolveYouTubeVideoBackground(id,'fhd');
+  assert.equal(result.url,avc.url);
+  const alternate = await f.api.resolveYouTubeVideoBackground(id,'fhd',{refresh:true,compatibility:true,avoid:'137'});
+  assert.equal(alternate.url,smaller.url);
+  assert.equal(f.calls.length,0);
+  f.input = {id,formats:[{...avc,url:url('fresh.mp4')}]};
+  const fresh = await f.api.resolveYouTubeVideoBackground(id,'fhd',{refresh:true});
+  assert.equal(f.calls.length,1);
+  assert.equal(fresh.url,url('fresh.mp4'));
+});
+
+test('The library uses a single fixed-tier response without a second network call', async () => {
+  const f = fixture(new Error('offline'));
+  const player = {};
+  let requested = 0;
+  f.client = {session: {player}, getBasicInfo: async () => {
+    requested++;
+    return {streaming_data: {adaptive_formats: [{...avc,itag:137,mime_type:'video/mp4'}]},
+      chooseFormat: opts => {
+        assert.equal(opts.itag,137);
+        return {...avc, itag:137, decipher: async p=>{assert.equal(p,player);return avc.url;}};
+      }};
+  }};
+  const stream = await f.api.resolveYouTubeVideoBackground(id,'fhd');
+  assert.equal(stream.url,avc.url);
+  assert.equal(requested,1);
+});

@@ -53,7 +53,7 @@ test('MV uses a video-oriented yt-dlp client profile, while audio keeps its exis
   assert.match(fn, /key: 'public:android'.*youtube:player_client=android/s);
 });
 
-test('MV does not reuse metadata obtained by the audio resolver', () => {
+test('Dedicated MV extraction stays separate from audio metadata for MAX and unmatched tiers', () => {
   const start = providers.indexOf('async function youtubeVideoViaYtDlp(');
   const end = providers.indexOf('\nfunction publicProviderConfig', start);
   const fn = providers.slice(start, end);

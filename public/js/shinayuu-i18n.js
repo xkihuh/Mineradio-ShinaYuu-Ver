@@ -253,6 +253,37 @@ var SHINAYUU_224_DESKTOP_TEXT={
   ]
 };
 Object.assign(SOURCE,SHINAYUU_224_DESKTOP_TEXT);
+var SHINAYUU_226_TEXT={
+  "YouTube không cho phép nhúng video này.": [
+    "YouTube không cho phép nhúng video này.",
+    "YouTube does not allow this video to be embedded."
+  ],
+  "Video riêng tư hoặc đã bị xóa.": [
+    "Video riêng tư hoặc đã bị xóa.",
+    "This video is private or has been removed."
+  ],
+  "YouTube chưa cho phép tự phát. Nhấn Thử lại.": [
+    "YouTube chưa cho phép tự phát. Nhấn Thử lại.",
+    "YouTube blocked autoplay. Select Retry."
+  ],
+  "Trình phát YouTube không phản hồi.": [
+    "Trình phát YouTube không phản hồi.",
+    "The YouTube player did not respond."
+  ],
+  "YouTube không xác nhận được nguồn phát.": [
+    "YouTube không xác nhận được nguồn phát.",
+    "YouTube could not verify the player origin."
+  ],
+  "Đang tải video HLS…": [
+    "Đang tải video HLS…",
+    "Loading HLS video…"
+  ],
+  "Đang phát video HLS theo nhạc.": [
+    "Đang phát video HLS theo nhạc.",
+    "Playing HLS video in sync with audio."
+  ]
+};
+Object.assign(SOURCE,SHINAYUU_226_TEXT);
 var SHINAYUU_225_TEXT={
   "Video không khả dụng trong ứng dụng.": [
     "Video không khả dụng trong ứng dụng.",
