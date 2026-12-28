@@ -1,5 +1,12 @@
 # Changelog
 
+## 2.2.6 — YouTube video recovery
+
+- Checks for a usable direct format before accepting a source. Reuses matching video renditions from the current track and avoids retrying a failed format when possible.
+- Plays clear HLS media playlists and segments through a scoped local proxy. The HLS decoder loads only when needed.
+- Retry fetches fresh metadata. The MV panel explains player restrictions and reports YouTube error codes.
+- Sets the Google desktop client ID, isolates stored client credentials and validates CastLabs VMP before building from an existing runtime.
+
 ## 2.2.5 — YouTube MV and lyric sync
 
 - Selects playable video formats, repairs partial requests and retries expired video URLs. Adds an embedded YouTube player for videos that allow it.

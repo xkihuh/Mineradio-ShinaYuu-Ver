@@ -1,4 +1,4 @@
-# ShinaYuu Music 2.2.5
+# ShinaYuu Music 2.2.6
 
 ## Spatial Home
 
@@ -11,9 +11,15 @@ Home now uses the original dashboard, playlist shelf and playback controls. The 
 ## Search, playback and lyrics
 
 - **All** shows each catalog as it responds. Use the source tabs in DIY mode for Spotify, YouTube Music or YouTube Video. Scrolling loads more results. The app reuses recently viewed results in memory.
-- **MV** switches to the YouTube video and keeps it in sync with playback. When a direct stream fails, the app can switch to the embedded YouTube player for videos that allow embedding. You can also select it under **DIY → Appearance → MV**. Playback restrictions still apply.
+- **MV** switches to the YouTube video and keeps it in sync with playback. The app can reuse a matching video rendition from the active track, try a different format and play unencrypted HLS through the local proxy. The embedded YouTube player remains available when the video allows embedding. You can also select it under **DIY → Appearance → MV**. Playback restrictions still apply.
 - Seeking moves the 3D stage and desktop lyrics to the selected cue, including the highlight within a word when the source provides word timing. Seeking back into an instrumental intro clears the previous line until the first cue. Manual timing adjustments apply to both displays.
 - Lyrics prefer timestamps from the selected recording. The app checks the artist, edition, track length and cue order before using other catalogs such as QQ Music or NetEase. A music video with a different intro needs its own captions or successful alignment. If timing cannot be verified, the app can show text without highlighting it.
+
+## Windows sign-in and playback
+
+Google login opens the system browser and returns to the app through a loopback redirect using PKCE. The source contains the public OAuth client ID. The user can configure their own Google Desktop client in settings. For a packaged Desktop client, provide the paired `YOUTUBE_CLIENT_ID` and `YOUTUBE_CLIENT_SECRET` at build time and set `SHINAYUU_BUNDLE_DESKTOP_OAUTH=1`. Anyone with the resulting installer or resource patch can read those values. Never bundle a confidential web application credential.
+
+The prepackaged installer verifies CastLabs VMP before creating NSIS. A changed executable requires production signing through the standard release command. Authenticode for the installer is a separate step.
 
 ## 2.2.2 video, Discord artwork and updater hotfix
 
@@ -71,18 +77,18 @@ npm run release:win
 Installer dự kiến:
 
 ```text
-ShinaYuu-Music-2.2.5-Setup.exe
+ShinaYuu-Music-2.2.6-Setup.exe
 ```
 
 ## Phiên bản
 
 ```text
-Package version : 2.2.5
-Display version : 2.2.5
-Build version   : 2.2.5.0
+Package version : 2.2.6
+Display version : 2.2.6
+Build version   : 2.2.6.0
 ```
 
-## Windows release 2.2.5
+## Windows release 2.2.6
 
 ### Full installer
 
@@ -93,15 +99,15 @@ npm run release:win:skip-tests
 ### Full installer + patch from the previous source
 
 ```powershell
-npm run release:win:patch -- "D:\ShinaYuu\Release-Base\ShinaYuu-Music-2.2.4-SOURCE.zip"
+npm run release:win:patch -- "D:\ShinaYuu\Release-Base\ShinaYuu-Music-2.2.5-SOURCE.zip"
 ```
 
-The installer is written to `dist\ShinaYuu-Music-2.2.5-Setup.exe`. Patch files are written to `dist\updates\` and use the `2.2.4-to-2.2.5` naming pattern.
+The installer is written to `dist\ShinaYuu-Music-2.2.6-Setup.exe`. Patch files are written to `dist\updates\` and use the `2.2.5-to-2.2.6` naming pattern.
 
 ### Patch only
 
 ```powershell
-npm run patch -- "D:\ShinaYuu\Release-Base\ShinaYuu-Music-2.2.4-SOURCE.zip"
+npm run patch -- "D:\ShinaYuu\Release-Base\ShinaYuu-Music-2.2.5-SOURCE.zip"
 ```
 
 ## Acknowledgments
