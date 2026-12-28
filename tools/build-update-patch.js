@@ -72,8 +72,9 @@ let rawBytes = 0;
 for (const rel of candidateFiles()) {
   const current = path.join(root, ...rel.split('/'));
   const previous = path.join(fromDir, ...rel.split('/'));
-  if (sameFile(current, previous)) continue;
-  const content = fs.readFileSync(current);
+  const bundleOAuth = rel === 'package.json' && process.env.SHINAYUU_BUNDLE_DESKTOP_OAUTH === '1';
+  if (!bundleOAuth && sameFile(current, previous)) continue;
+  const content = bundleOAuth ? require('./desktop-oauth-package').desktopOAuthPackage(fs.readFileSync(current)) : fs.readFileSync(current);
   rawBytes += content.length;
   changed.push({
     path: rel,

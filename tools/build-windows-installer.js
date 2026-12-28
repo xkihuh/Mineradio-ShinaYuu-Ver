@@ -49,6 +49,8 @@ if (process.platform !== 'win32') fail('The Windows installer must be created on
 if (!fs.existsSync(path.join(unpacked, 'ShinaYuuMusic.exe'))) fail('dist\\win-unpacked is missing. Package and VMP-sign it first.');
 const builder = path.join(root, 'node_modules', '.bin', 'electron-builder.cmd');
 if (!fs.existsSync(builder)) fail('electron-builder is missing. Run npm ci first.');
+require('./desktop-oauth-package').configurePackagedOAuth(unpacked);
+run(process.execPath, [path.join(root, 'tools', 'evs-package.js'), 'verify', unpacked]);
 run(builder, ['--win', 'nsis', '--prepackaged', unpacked, '--publish', 'never']);
 if (!fs.existsSync(installer)) fail(`Installer was not created: ${installer}`);
 latestFallback();

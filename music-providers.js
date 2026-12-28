@@ -130,28 +130,40 @@ function providerConfig() {
   const stored = readJson(CONFIG_FILE, {});
   const bundled = bundledProviderConfig();
   const bundledYoutube = bundled.youtube || {};
+  const youtubeClientId = String(process.env.YOUTUBE_CLIENT_ID || stored.youtubeClientId || bundledYoutube.oauthClientId || '').trim();
+  // Never pair a user's different client ID with the bundled credentials.
+  const youtubeClientSecret = String(process.env.YOUTUBE_CLIENT_SECRET ||
+    (youtubeClientId === stored.youtubeClientId && stored.youtubeClientSecret) ||
+    (youtubeClientId === bundledYoutube.oauthClientId && bundledYoutube.oauthClientSecret) || '').trim();
   return {
     spotifyClientId: String(process.env.SPOTIFY_CLIENT_ID || stored.spotifyClientId || '').trim(),
     spotifyMarket: String(process.env.SPOTIFY_MARKET || stored.spotifyMarket || 'VN').trim().toUpperCase(),
-    youtubeClientId: String(process.env.YOUTUBE_CLIENT_ID || stored.youtubeClientId || bundledYoutube.oauthClientId || '').trim(),
-    youtubeClientSecret: String(process.env.YOUTUBE_CLIENT_SECRET || stored.youtubeClientSecret || bundledYoutube.oauthClientSecret || '').trim(),
+    youtubeClientId, youtubeClientSecret,
     language: String(stored.language || 'vi').trim().toLowerCase() === 'en' ? 'en' : 'vi',
   };
 }
 
 function updateProviderConfig(input) {
   const previous = providerConfig();
+  const stored = readJson(CONFIG_FILE, {});
   const next = {
-    spotifyClientId: String(input && input.spotifyClientId != null ? input.spotifyClientId : previous.spotifyClientId).trim(),
-    spotifyMarket: String(input && input.spotifyMarket != null ? input.spotifyMarket : previous.spotifyMarket).trim().toUpperCase() || 'VN',
-    youtubeClientId: String(input && input.youtubeClientId != null ? input.youtubeClientId : previous.youtubeClientId).trim(),
-    youtubeClientSecret: String(input && input.youtubeClientSecret != null ? input.youtubeClientSecret : previous.youtubeClientSecret).trim(),
-    language: String(input && input.language != null ? input.language : previous.language).trim().toLowerCase() === 'en' ? 'en' : 'vi',
+    spotifyClientId: String(input?.spotifyClientId ?? stored.spotifyClientId ?? '').trim(),
+    spotifyMarket: String(input?.spotifyMarket ?? stored.spotifyMarket ?? 'VN').trim().toUpperCase() || 'VN',
+    youtubeClientId: String(input?.youtubeClientId ?? stored.youtubeClientId ?? '').trim(),
+    language: String(input?.language ?? stored.language ?? 'vi').trim().toLowerCase() === 'en' ? 'en' : 'vi',
   };
+  // Saving Spotify, language or a masked field must neither copy packaged
+  // secrets into user settings nor discard an existing user-supplied pair.
+  const secret = String(input?.youtubeClientSecret || '').trim();
+  if (secret) next.youtubeClientSecret = secret;
+  else if (next.youtubeClientId === stored.youtubeClientId && stored.youtubeClientSecret) {
+    next.youtubeClientSecret = stored.youtubeClientSecret;
+  }
   writeJson(CONFIG_FILE, next);
-  if (previous.spotifyClientId !== next.spotifyClientId) clearSpotifyToken();
-  if (previous.youtubeClientId !== next.youtubeClientId || previous.youtubeClientSecret !== next.youtubeClientSecret) clearYouTubeToken();
-  return publicProviderConfig(next);
+  const effective = providerConfig();
+  if (previous.spotifyClientId !== effective.spotifyClientId) clearSpotifyToken();
+  if (previous.youtubeClientId !== effective.youtubeClientId || previous.youtubeClientSecret !== effective.youtubeClientSecret) clearYouTubeToken();
+  return publicProviderConfig(effective);
 }
 
 
@@ -398,7 +410,7 @@ function beginYouTubeOfficialLogin(baseUrl) {
   const state = randomUrlSafe(18);
   const verifier = randomUrlSafe(64);
   const challenge = base64Url(sha256(verifier));
-  youtubeAuthRequests.set(state, { verifier, redirectUri, createdAt: Date.now() });
+  youtubeAuthRequests.set(state, { verifier, redirectUri, clientId: config.youtubeClientId, createdAt: Date.now() });
   youtubeAuthResults.set(state, { state, complete: false, ok: true, stage: 'authorization', createdAt: Date.now() });
   const params = new URLSearchParams({
     client_id: config.youtubeClientId,
@@ -1271,6 +1283,7 @@ async function completeYouTubeLogin(query) {
   if (!pending || !query || !query.code) throw Object.assign(new Error('YOUTUBE_OAUTH_STATE_INVALID'), { status: 400 });
   youtubeAuthRequests.delete(state);
   const config = providerConfig();
+  if (pending.clientId !== config.youtubeClientId) throw Object.assign(new Error('YOUTUBE_OAUTH_CLIENT_CHANGED'), {status: 400});
   const token = await youtubeTokenRequest({
     client_id: config.youtubeClientId,
     ...(config.youtubeClientSecret ? { client_secret: config.youtubeClientSecret } : {}),

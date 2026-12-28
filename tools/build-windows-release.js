@@ -102,6 +102,7 @@ if (!fs.existsSync(path.join(unpacked, 'ShinaYuuMusic.exe'))) {
   fail(`Packaged executable was not found in ${unpacked}`);
 }
 
+require('./desktop-oauth-package').configurePackagedOAuth(unpacked);
 if (unsigned) {
   console.warn('\n[Release] WARNING: creating an unsigned development installer.');
   console.warn('[Release] Production Spotify/Widevine playback may reject this package.');
