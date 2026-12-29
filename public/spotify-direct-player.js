@@ -1389,7 +1389,7 @@
     throw new Error('SPOTIFY_HOST_NOT_READY' + suffix);
   }
 
-  async function waitForSdkPlayback(uri, timeoutMs, expectedSong) {
+  async function waitForSdkPlayback(uri, timeoutMs, expectedSong, ownsStart) {
     if (usesRemoteSpotifyHost()) {
       var remoteStarted = Date.now();
       var remoteLastPosition = -1;
@@ -1397,7 +1397,9 @@
       var remoteWrongSince = 0;
       timeoutMs = Math.max(2500, Number(timeoutMs) || 10000);
       while (Date.now() - remoteStarted < timeoutMs) {
+        if (ownsStart && !ownsStart()) return null;
         var host = await window.apiJson('/api/spotify/host/status?t=' + Date.now()).catch(function () { return null; });
+        if (ownsStart && !ownsStart()) return null;
         if (host && host.errorType === 'playback_error' && host.error) throw new Error(host.error);
         var actual = host && String(host.currentUri || '');
         if (host && host.alive && host.ready && actual === uri && host.isPlaying) {
@@ -1428,10 +1430,12 @@
       // Castlabs/Spotify can emit a short-lived generic playback_error while
       // the matching track is already starting. Treat the SDK state as the
       // source of truth and only surface the error if playback never confirms.
+      if (ownsStart && !ownsStart()) return null;
       if (spotifyDirectState.sdkPlaybackError) {
         lastPlaybackError = String(spotifyDirectState.sdkPlaybackError || '');
       }
       var state = await player.getCurrentState().catch(function () { return null; });
+      if (ownsStart && !ownsStart()) return null;
       var currentTrack = spotifySdkCurrentTrack(state);
       var match = spotifySdkTrackMatch(currentTrack, uri, expectedSong);
       var actualUri = match.actualUri || sdkTrackUri(state);
@@ -1467,12 +1471,13 @@
     throw new Error(spotifyDirectState.audioActivated ? 'SPOTIFY_SDK_PLAYBACK_NOT_CONFIRMED' : 'SPOTIFY_AUDIO_NOT_ACTIVATED');
   }
 
-  async function playSpotifyUriExactly(device, uri, positionMs, requestId, expectedSong) {
+  async function playSpotifyUriExactly(device, uri, positionMs, requestId, expectedSong, ownsStart) {
     if (!device || !device.id) throw new Error('SPOTIFY_SDK_NOT_READY');
     if (!spotifyTrackIdFromUri(uri)) throw new Error('SPOTIFY_TRACK_URI_REQUIRED');
 
     var lastError = null;
     for (var attempt = 1; attempt <= 3; attempt++) {
+      if (!ownsStart()) return null;
       spotifyDirectState.playRequestId = requestId;
       console.info('[SpotifyPlayback] request=' + requestId + ' attempt=' + attempt + ' target=' + uri + ' device=' + device.id);
 
@@ -1491,8 +1496,10 @@
         }).catch(function (error) {
           console.warn('[SpotifyPlayback] retry device activation failed', error && (error.message || error));
         });
+        if (!ownsStart()) return null;
         spotifyDirectState.deviceRecoveryAt = Date.now();
         await spotifyDelay(attempt === 2 ? 320 : 520);
+        if (!ownsStart()) return null;
       }
 
       try {
@@ -1504,13 +1511,18 @@
           forceTrack: true,
           reason: attempt === 1 ? 'exact-start' : 'exact-retry-' + attempt
         });
+        if (!ownsStart()) return null;
         if (attempt === 3 && spotifyDirectState.sdkPlayer && typeof spotifyDirectState.sdkPlayer.resume === 'function') {
+          var player = spotifyDirectState.sdkPlayer;
           setTimeout(function () {
-            spotifyDirectState.sdkPlayer.resume().catch(function () {});
+            if (ownsStart() && player === spotifyDirectState.sdkPlayer && spotifyDirectState.expectedPlaying) {
+              player.resume().catch(function () {});
+            }
           }, 180);
         }
-        return await waitForSdkPlayback(uri, attempt === 1 ? 4200 : 6500, expectedSong);
+        return await waitForSdkPlayback(uri, attempt === 1 ? 4200 : 6500, expectedSong, ownsStart);
       } catch (error) {
+        if (!ownsStart()) return null;
         lastError = error;
         console.warn('[SpotifyPlayback] exact-track attempt failed', requestId, attempt, error && (error.message || error));
         if (attempt < 3) await spotifyDelay(360 + attempt * 220);
@@ -2459,7 +2471,7 @@
     opts = opts || {};
     var prepared = opts.spotifyPrepared || null;
     var device = prepared && prepared.device || await resolveSpotifyDevice();
-    if (token !== window.trackSwitchToken) return false;
+    if (token !== window.trackSwitchToken || !spotifyPlaybackIntentActive(opts)) return false;
 
     var selectedId = selectedSpotifyTrackId(song);
     var descriptorId = String(descriptor && (descriptor.spotifyId || descriptor.metadata && descriptor.metadata.spotifyId) || '');
@@ -2479,6 +2491,12 @@
     }
 
     var ownershipSerial = ++spotifyDirectState.ownershipSerial;
+    // A new selection can arrive during the SDK preflight, before the
+    // replacement track commits its own token or takes over the transport.
+    function ownsStart() {
+      return token === window.trackSwitchToken && ownershipSerial === spotifyDirectState.ownershipSerial
+        && spotifyPlaybackIntentActive(opts);
+    }
     var requestId = 'sy-' + Date.now().toString(36) + '-' + token + '-' + targetId.slice(-6);
     stopSpotifyRealtimeCapture();
     spotifyRealtimeAudio.status = 'disabled';
@@ -2521,7 +2539,7 @@
     // the SDK and issue the new exact-track command. Normal Spotify clicks have
     // no barrier and continue immediately.
     if (!await awaitCuefieldSpotifyStopBarrier(token)) return false;
-    if (ownershipSerial !== spotifyDirectState.ownershipSerial) return false;
+    if (!ownsStart()) return false;
     activateSpotifyAudioFromGesture();
     var initialSpotifyVolume = opts.initialSpotifyVolume == null
       ? targetSpotifyVolume()
@@ -2535,9 +2553,10 @@
       targetUri,
       spotifyDirectState.positionMs,
       requestId,
-      song
+      song,
+      ownsStart
     );
-    if (token !== window.trackSwitchToken || ownershipSerial !== spotifyDirectState.ownershipSerial) return false;
+    if (!confirmedState || !ownsStart()) return false;
 
     var confirmedTrack = spotifySdkCurrentTrack(confirmedState);
     var confirmedMatch = spotifySdkTrackMatch(confirmedTrack, targetUri, song);
@@ -2582,6 +2601,18 @@
     return true;
   }
 
+  function consumeSpotifyRestoreStateForSelection(song, opts) {
+    var snapshot = window.restoredLastPlaybackSnapshot;
+    if (!snapshot) return;
+    var restoredId = isSpotifySong(snapshot.current) && selectedSpotifyTrackId(snapshot.current);
+    var sameRestoredTrack = restoredId && restoredId === selectedSpotifyTrackId(song);
+    var pending = Number(window.pendingPlaybackResumeAt);
+    var resumeAt = sameRestoredTrack && !opts.autoRepeat && !opts.qualitySwitch && Number.isFinite(pending) ? pending : 0;
+    if (opts.resumeAt == null && resumeAt > 0) opts.resumeAt = resumeAt;
+    window.pendingPlaybackResumeAt = 0;
+    window.restoredLastPlaybackSnapshot = null;
+  }
+
   async function playSpotifyQueueAt(idx, opts) {
     opts = opts || {};
     if (!spotifyPlaybackIntentActive(opts)) return false;
@@ -2621,6 +2652,7 @@
       prepared = prepared || await prepareSpotifyDirectForSong(requestedSong, {});
       if (!spotifyPlaybackIntentActive(opts)) return false;
       if (!prepared || !prepared.descriptor || !prepared.device) throw new Error('SPOTIFY_PREFLIGHT_FAILED');
+      consumeSpotifyRestoreStateForSelection(requestedSong, opts);
       phase = 'session-finalize';
       try { window.finalizeListenSession(false); } catch (_) {}
       window.homeForcedOpen = false;

@@ -5,6 +5,7 @@
 - When video fails before audio starts, check once for matching video as soon as the current track plays. Keep the previous track’s clock out of the new video.
 - Try a direct source after an HLS failure. Preserve usable video from the active track when a manual refresh fails.
 - Preserve YouTube Video selection in saved playlists and queues.
+- Resume a restored Spotify track at its saved position. Stop obsolete SDK retries when another track is selected.
 - Report failed or cancelled Google sign-in even when an older account is connected. Ignore late credentials after sign-out and explain when Google requires the Desktop app secret.
 
 ## 2.2.6 — YouTube video recovery
