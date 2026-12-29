@@ -93,8 +93,8 @@ async function exercise(page, root, dir) {
         }]),
         new Promise(resolve => setTimeout(() => resolve(null), 5000))
       ]);
-      return access ? access.keySystem + ' audio supported' : 'unavailable offline (timeout)';
-    } catch (error) { return 'unavailable offline (' + error.name + ')'; }
+      return access ? access.keySystem + ' audio supported' : 'unavailable (timeout)';
+    } catch (error) { return 'unavailable (' + error.name + ')'; }
   });
   console.log('Widevine capability:', capability);
 
@@ -150,16 +150,31 @@ async function main() {
     patterns(path.join(app, 'node_modules', 'ffmpeg-static', 'ffmpeg.exe'), dir);
     const executablePath = copyRuntime(source, path.join(dir, 'runtime'));
     assert(fs.statSync(executablePath + '.sig').size > 0);
+    // The opt-in check lets the standard CastLabs updater fetch its official
+    // component on a clean runner. All renderer routes remain local fixtures.
+    const checkComponents = process.env.SHINAYUU_SMOKE_COMPONENTS === '1';
+    const offline = ['--disable-background-networking', '--disable-component-update',
+      '--host-resolver-rules=MAP * ~NOTFOUND'];
     electron = await _electron.launch({
       executablePath, timeout: 30000,
-      args: ['--user-data-dir=' + path.join(dir, 'profile'), '--disable-background-networking',
-        '--disable-component-update', '--disable-webgl', '--host-resolver-rules=MAP * ~NOTFOUND']
+      args: ['--user-data-dir=' + path.join(dir, 'profile'), '--disable-webgl', ...(checkComponents ? [] : offline)]
     });
     const runtime = await electron.evaluate(({ app, components }) => ({
       packaged: app.isPackaged, version: process.versions.electron, castlabs: !!components
     }));
     console.log('Packaged runtime:', runtime);
     assert(runtime.packaged && runtime.castlabs);
+    if (checkComponents) {
+      const result = await electron.evaluate(async ({ components }) => {
+        try {
+          return await Promise.race([
+            components.whenReady().then(() => 'ready'),
+            new Promise(resolve => setTimeout(() => resolve('timeout'), 35000))
+          ]);
+        } catch (error) { return error.name; }
+      });
+      console.log('CastLabs component readiness:', result);
+    }
     const page = await electron.firstWindow({ timeout: 15000 });
     try {
       await exercise(page, path.join(app, 'public'), dir);

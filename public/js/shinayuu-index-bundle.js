@@ -32620,6 +32620,10 @@ function canStartupAutoplayRestoredSnapshot() {
   return !!(Array.isArray(playQueue) && currentIdx >= 0 && playQueue[currentIdx]);
 }
 function isStartupAutoplayPlaying() {
+  if (window.activePlaybackTransport === 'spotify') {
+    var state = window.spotifyDirectState;
+    return !!(state && state.active && state.isPlaying);
+  }
   return !!(audio && audio.src && !audio.paused && !audio.ended);
 }
 function clearStartupAutoplayRetryTimer() {
