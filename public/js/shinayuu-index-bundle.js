@@ -32492,7 +32492,8 @@ function playbackRestoreSongSnapshot(song) {
   song = song || {};
   var snap = {};
   [
-    'provider', 'source', 'type', 'id', 'mid', 'songmid', 'mediaMid', 'media_mid', 'youtubeId',
+    'provider', 'source', 'type', 'id', 'mid', 'songmid', 'mediaMid', 'media_mid',
+    'youtubeId', 'videoId', 'sourceType', 'youtubeSourceType', 'youtubeSurface',
     'spotifyId', 'spotifyUri', 'spotifyUrl', 'uri', 'albumUri',
     'hash', 'fileHash', 'audioHash', 'albumId', 'album_id', 'albumMid', 'albummid', 'albumAudioId', 'album_audio_id', 'mixSongId', 'hqHash', 'sqHash', 'resHash',
     'name', 'title', 'artist', 'album', 'cover', 'duration', 'durationMs', 'dt', 'fee',
@@ -52998,9 +52999,20 @@ function spotifyLoginStatusText(info) {
   if (info.profilePending) return localizeUiMessage('Đã ủy quyền; đang tải thông tin tài khoản Spotify.');
   return localizeUiMessage('Sẵn sàng đăng nhập Spotify bằng OAuth chính thức.');
 }
+function youtubeClientErrorText(message) {
+  if (message === 'YOUTUBE_CLIENT_SECRET_REQUIRED') {
+    return localizeUiMessage('Google yêu cầu Client Secret. Hãy nhập Client ID và Client Secret của cùng một ứng dụng Google Desktop.');
+  }
+  if (message === 'YOUTUBE_OAUTH_CLIENT_INVALID') {
+    return localizeUiMessage('Google từ chối thông tin ứng dụng. Hãy kiểm tra Client ID và Client Secret của ứng dụng Google Desktop.');
+  }
+  return '';
+}
 function youtubeLoginStatusText(info) {
   info = info || youtubeLoginStatus || {};
   if (info.loggedIn) return localizeUiMessage('YouTube Music đã kết nối');
+  var clientError = youtubeClientErrorText(info.message);
+  if (clientError) return clientError;
   if (info.reauthRequired || info.stale) return localizeUiMessage('Phiên YouTube đã hết hạn');
   if (!providerConfigSnapshot.youtubeConfigured) {
     return localizeUiMessage('Tìm kiếm và phát nhạc công khai vẫn hoạt động. Cấu hình Google OAuth Client ID để đồng bộ playlist cá nhân.');
@@ -53026,14 +53038,11 @@ async function loadProviderConfig(force) {
 
 function syncProviderConfigInputs() {
   var youtubeId = document.getElementById('youtube-client-id-input');
-  var youtubeSecret = document.getElementById('youtube-client-secret-input');
   var spotifyId = document.getElementById('spotify-client-id-input');
   var market = document.getElementById('spotify-market-input');
   var youtubeUri = document.getElementById('youtube-redirect-uri');
   var spotifyUri = document.getElementById('spotify-redirect-uri');
   if (youtubeId && document.activeElement !== youtubeId) youtubeId.value = providerConfigSnapshot.youtubeClientId || '';
-  // The secret is intentionally never returned by the backend.
-  if (youtubeSecret && document.activeElement !== youtubeSecret && !youtubeSecret.value) youtubeSecret.value = '';
   if (spotifyId && document.activeElement !== spotifyId) spotifyId.value = providerConfigSnapshot.spotifyClientId || '';
   if (market && document.activeElement !== market) market.value = providerConfigSnapshot.spotifyMarket || 'VN';
   if (youtubeUri) youtubeUri.textContent = providerConfigSnapshot.youtubeRedirectUri || localizeUiMessage('Được tạo sau khi ứng dụng khởi động');
@@ -53083,6 +53092,8 @@ async function saveProviderConfig(provider) {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload)
     });
+    // A later client ID change must not resubmit the previous client's key.
+    if (secretInput) secretInput.value = '';
     providerConfigSnapshot = Object.assign({}, providerConfigSnapshot, info || {}, { __loaded: true });
     syncProviderConfigInputs();
     updateLoginProviderUi();
@@ -53197,8 +53208,8 @@ async function waitForProviderLogin(provider, state) {
     var result;
     try { result = await apiJson(endpoint + encodeURIComponent(state) + '&t=' + Date.now()); }
     catch (_) { continue; }
+    if (result && (result.ok === false || result.error || result.failed)) throw new Error(result.error || result.message || 'LOGIN_FAILED');
     if (result && (result.complete || result.loggedIn || (result.ok && result.pending === false))) return result;
-    if (result && (result.error || result.failed)) throw new Error(result.error || result.message || 'LOGIN_FAILED');
   }
   throw new Error('LOGIN_TIMEOUT');
 }
@@ -53261,12 +53272,13 @@ async function beginProviderLogin(provider) {
     return { ok: true, provider: provider };
   } catch (error) {
     var message = error && error.message || 'LOGIN_FAILED';
-    if (message === 'SPOTIFY_CLIENT_ID_REQUIRED' || message === 'YOUTUBE_CLIENT_ID_REQUIRED') toggleProviderConfigPanel(true);
+    var clientError = provider === 'youtube' && youtubeClientErrorText(message);
+    if (clientError || message === 'SPOTIFY_CLIENT_ID_REQUIRED' || message === 'YOUTUBE_CLIENT_ID_REQUIRED') toggleProviderConfigPanel(true);
     if (statusEl) {
       statusEl.className = 'fail';
-      statusEl.textContent = message === 'LOGIN_TIMEOUT'
+      statusEl.textContent = clientError || (message === 'LOGIN_TIMEOUT'
         ? localizeUiMessage('Chưa nhận được kết quả đăng nhập. Hãy hoàn tất trong trình duyệt rồi nhấn Làm mới trạng thái.')
-        : localizeUiMessage('Không thể hoàn tất đăng nhập: ') + message;
+        : localizeUiMessage('Không thể hoàn tất đăng nhập: ') + message);
     }
     updateLoginProviderUi();
     return { ok: false, provider: provider, error: message };

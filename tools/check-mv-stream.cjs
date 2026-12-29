@@ -63,7 +63,7 @@ async function run() {
         protocol:'m3u8_native', url:origin+'/film.m3u8' };
       return { stdout:JSON.stringify({id:'hlstest0001',formats:[row]}) };
     }
-    if (args.some(arg => arg.includes('embedtest01'))) throw Error('offline');
+    if (args.some(arg => /embedtest01|latetest001|missing0001/.test(arg))) throw Error('offline');
     const format = { format_id:'243', ext:'webm', vcodec:'vp9', acodec:'none', width:320, height:180, fps:15,
       protocol:'http', url:'http://127.0.0.1:'+upstream.address().port+'/film', http_headers:{range:'bytes=1-3'} };
     return { stdout: JSON.stringify({formats:[{...format,protocol:'m3u8_native',height:2160,url:'https://invalid.test/manifest.m3u8'},format]}) };
@@ -83,10 +83,17 @@ async function run() {
   page.on('pageerror', err => errors.push(err.message));
   await page.route('**/*', route => {
     const url = new URL(route.request().url());
-    if (url.pathname === '/api/youtube-video/song/video') lookups.push(url);
+    if (url.pathname === '/api/youtube-video/song/video') {
+      lookups.push(url);
+      if (url.searchParams.get('id')==='brokentest1' && !url.searchParams.has('compat')) {
+        return route.fulfill({json:{playable:true,transport:'hls',formatId:'95',proxyUrl:'/bad.m3u8'}});
+      }
+    }
+    if (url.pathname==='/bad.m3u8') return route.fulfill({status:200,body:'invalid playlist'});
     if (url.origin === base && (!url.pathname.startsWith('/api/') ||
         ['/api/media','/api/mv-hls','/api/youtube-video/song/video'].includes(url.pathname))) return route.continue();
     if (url.origin === 'https://www.youtube.com' && url.pathname.startsWith('/embed/')) {
+      if (url.pathname==='/embed/latetest001') assert.equal(url.searchParams.get('start'),'0');
       embeds.push(url.pathname);
       return route.fulfill({contentType:'text/html',body:`<!doctype html><script>
         window.cmds=[];
@@ -94,6 +101,7 @@ async function run() {
           if (e.origin !== '${base}') return;
           const m=JSON.parse(e.data);
           function emit(event, info) { e.source.postMessage(JSON.stringify({event,info}),e.origin); }
+          if (m.event==='listening' && /latetest001|missing0001/.test(location.pathname)) return emit('onError',150);
           if (m.event==='listening') emit('onReady');
           if (m.event!=='command') return;
           cmds.push(m);
@@ -179,6 +187,53 @@ async function run() {
   await page.locator('#shinayuu-mv-retry').click();
   await page.waitForSelector('body.shinayuu-mv-embedded #shinayuu-mv-embed');
   assert.equal(lookups.at(-1).searchParams.get('refresh'),'1');
+  // Keep the previous item's running clock until after a simulated iframe
+  // rejection. A songmid-only row must still select the same ID as audio.
+  await page.evaluate(()=>{
+    audio.currentTime=21;
+    audio.__mineradioTrackSwitchToken=window.trackSwitchToken++;
+    playQueue=[{provider:'qq',type:'qq',songmid:'latetest001',videoId:'wrongtest01',youtubeSourceType:'video'}];
+    document.dispatchEvent(new Event('shinayuu-track-change'));
+  });
+  await page.waitForFunction(()=>document.querySelector('#shinayuu-mv-hint').textContent.includes('YT 150'));
+  assert.equal(embeds.at(-1),'/embed/latetest001');
+  assert.equal(page.frames().filter(f=>f.url().includes('latetest001')).length,0);
+  await page.waitForTimeout(800);
+  const matching=id=>lookups.filter(u=>u.searchParams.get('id')===id);
+  assert.equal(matching('latetest001').length,1);
+  ctx.rememberMvRenditions('latetest001',{id:'latetest001',formats:[{format_id:'243',ext:'webm',
+    protocol:'http',width:320,height:180,vcodec:'vp9',acodec:'none',url:'http://127.0.0.1:'+upstream.address().port+'/film'}]});
+  await page.evaluate(()=>{
+    audio.currentTime=3;
+    audio.__mineradioTrackSwitchToken=window.trackSwitchToken;
+    audio.dispatchEvent(new Event('playing'));
+  });
+  await page.waitForFunction(()=>{
+    const v=document.querySelector('#shinayuu-mv-background');
+    return v.dataset.videoId==='latetest001' && v.videoWidth===320 && v.muted && !v.paused && Math.abs(v.currentTime-3)<1;
+  });
+  assert.equal(matching('latetest001').length,2);
+  assert.equal(matching('latetest001')[1].searchParams.get('playback'),'1');
+  assert.equal(await page.evaluate(()=>audio.currentTime),3);
+  await page.evaluate(()=>{audio.paused=true; selectVideo('missing0001');});
+  await page.waitForFunction(()=>document.querySelector('#shinayuu-mv-hint').textContent.includes('YT 150'));
+  await page.evaluate(()=>{audio.paused=false;audio.dispatchEvent(new Event('play'));});
+  await page.waitForTimeout(1800);
+  assert.equal(matching('missing0001').length,2);
+  assert.equal(matching('missing0001')[1].searchParams.get('playback'),'1');
+  assert.match(await page.locator('#shinayuu-mv-hint').textContent(),/YT 150/);
+  console.log('Late video restored after YT 150, previous clock ignored, cache miss leaves a stable error');
+  await page.evaluate(()=>selectVideo('brokentest1'));
+  await page.waitForFunction(()=>{
+    const v=document.querySelector('#shinayuu-mv-background');
+    return v.dataset.videoId==='brokentest1' && v.videoWidth===320 && !v.paused && v.muted;
+  });
+  const recovery=matching('brokentest1');
+  assert.equal(recovery.length,2);
+  assert.equal(recovery[1].searchParams.get('compat'),'1');
+  assert.equal(recovery[1].searchParams.get('avoid'),'95');
+  assert(!embeds.includes('/embed/brokentest1'));
+  console.log('Broken HLS first frame recovered via alternate direct video without an iframe');
   await page.locator('#shinayuu-mv-toggle').click();
   assert.equal(await page.locator('#shinayuu-mv-embed').count(),0);
   assert.deepEqual(errors,[]);

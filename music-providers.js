@@ -35,6 +35,9 @@ const spotifyAuthRequests = new Map();
 const spotifyAuthResults = new Map();
 const youtubeAuthRequests = new Map();
 const youtubeAuthResults = new Map();
+// Replace this object when the account changes so an old refresh cannot
+// restore a signed-out account or invalidate credentials from a newer login.
+let youtubeOAuthSession = {};
 const youtubeDeviceAuthClients = new Map();
 const spotifyAudioAnalysisCache = new Map();
 const spotifyLyricsCache = new Map();
@@ -207,8 +210,13 @@ function writeYouTubeDeviceToken(value) {
   return writeJson(YOUTUBE_DEVICE_TOKEN_FILE, value || {});
 }
 
-function clearYouTubeToken() {
+function discardYouTubeOAuthToken(reauthRequired = true) {
+  youtubeOAuthSession = { reauthRequired };
   try { if (fs.existsSync(YOUTUBE_TOKEN_FILE)) fs.unlinkSync(YOUTUBE_TOKEN_FILE); } catch (_) {}
+}
+
+function clearYouTubeToken() {
+  discardYouTubeOAuthToken(false);
   try { if (fs.existsSync(YOUTUBE_DEVICE_TOKEN_FILE)) fs.unlinkSync(YOUTUBE_DEVICE_TOKEN_FILE); } catch (_) {}
   youtubeAuthRequests.clear();
   youtubeAuthResults.clear();
@@ -357,19 +365,65 @@ function cleanYouTubeAuthTransactions() {
   }
 }
 
+function youtubeAuthError(message, status = 400) {
+  return Object.assign(new Error(message), { status });
+}
+
 async function youtubeTokenRequest(params) {
-  const response = await fetchWithTimeout('https://oauth2.googleapis.com/token', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/x-www-form-urlencoded', 'User-Agent': UA },
-    body: new URLSearchParams(params),
-  });
-  const data = await response.json().catch(() => ({}));
-  if (!response.ok) {
-    const error = new Error(data.error_description || data.error || `YouTube OAuth HTTP ${response.status}`);
-    error.status = response.status;
-    throw error;
+  let response;
+  try {
+    response = await fetchWithTimeout('https://oauth2.googleapis.com/token', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded', 'User-Agent': UA },
+      body: new URLSearchParams(params),
+    });
+  } catch (error) {
+    throw youtubeAuthError('YOUTUBE_OAUTH_REQUEST_FAILED', error.status || 502);
   }
-  return data;
+  const data = await response.json().catch(() => null);
+  // Return only known errors to the loopback callback and renderer. Provider
+  // messages can contain request details, including credentials.
+  if (!response.ok || data?.error) {
+    const status = response.ok ? 400 : response.status;
+    if (!params.client_secret && /client[_ ]secret/i.test(data?.error_description || '')) {
+      throw youtubeAuthError('YOUTUBE_CLIENT_SECRET_REQUIRED', status);
+    }
+    if (data?.error === 'invalid_client' || data?.error === 'unauthorized_client') {
+      throw youtubeAuthError('YOUTUBE_OAUTH_CLIENT_INVALID', status);
+    }
+    if (data?.error === 'invalid_grant') throw youtubeAuthError('invalid_grant', status);
+    throw youtubeAuthError('YOUTUBE_OAUTH_REQUEST_FAILED', status);
+  }
+  const lifetime = Number(data?.expires_in ?? 3600);
+  if (typeof data?.access_token !== 'string' || !data.access_token.trim() || !Number.isFinite(lifetime) || lifetime <= 0) {
+    throw youtubeAuthError('YOUTUBE_OAUTH_TOKEN_INVALID', 502);
+  }
+  const obtainedAt = Date.now();
+  return {
+    ...data,
+    obtainedAt,
+    expiresAt: obtainedAt + Math.max(30, lifetime - 30) * 1000,
+  };
+}
+
+async function refreshYouTubeToken(session, config, current) {
+  try {
+    const refreshed = await youtubeTokenRequest({
+      client_id: config.youtubeClientId,
+      ...(config.youtubeClientSecret ? { client_secret: config.youtubeClientSecret } : {}),
+      refresh_token: current.refresh_token,
+      grant_type: 'refresh_token',
+    });
+    if (session !== youtubeOAuthSession) throw youtubeAuthError('YOUTUBE_LOGIN_REQUIRED', 401);
+    const merged = { ...current, ...refreshed, refresh_token: refreshed.refresh_token || current.refresh_token };
+    if (!writeYouTubeToken(merged)) throw youtubeAuthError('YOUTUBE_TOKEN_SAVE_FAILED', 500);
+    return merged;
+  } catch (error) {
+    if (session === youtubeOAuthSession && error.message === 'invalid_grant') discardYouTubeOAuthToken();
+    throw error;
+  } finally {
+    session.refreshPromise = null;
+  }
 }
 
 async function validYouTubeToken(required = true) {
@@ -381,25 +435,14 @@ async function validYouTubeToken(required = true) {
   }
   if (current.access_token && Number(current.expiresAt || 0) > Date.now() + 60000) return current;
   if (!current.refresh_token) {
-    clearYouTubeToken();
+    discardYouTubeOAuthToken();
     if (!required) return null;
     throw Object.assign(new Error('YOUTUBE_LOGIN_REQUIRED'), { status: 401 });
   }
-  const refreshed = await youtubeTokenRequest({
-    client_id: config.youtubeClientId,
-    ...(config.youtubeClientSecret ? { client_secret: config.youtubeClientSecret } : {}),
-    refresh_token: current.refresh_token,
-    grant_type: 'refresh_token',
-  });
-  const merged = {
-    ...current,
-    ...refreshed,
-    refresh_token: refreshed.refresh_token || current.refresh_token,
-    obtainedAt: Date.now(),
-    expiresAt: Date.now() + Math.max(30, Number(refreshed.expires_in || 3600) - 30) * 1000,
-  };
-  if (!writeYouTubeToken(merged)) throw Object.assign(new Error('YOUTUBE_TOKEN_SAVE_FAILED'), { status: 500 });
-  return merged;
+  if (!youtubeOAuthSession.refreshPromise) {
+    youtubeOAuthSession.refreshPromise = refreshYouTubeToken(youtubeOAuthSession, config, current);
+  }
+  return youtubeOAuthSession.refreshPromise;
 }
 
 function beginYouTubeOfficialLogin(baseUrl) {
@@ -426,6 +469,7 @@ function beginYouTubeOfficialLogin(baseUrl) {
   });
   return {
     ok: true,
+    pending: true,
     provider: 'youtube',
     authUrl: `https://accounts.google.com/o/oauth2/v2/auth?${params.toString()}`,
     redirectUri,
@@ -1252,113 +1296,110 @@ async function youtubeDevicePlaylistTracks(playlistId, limit = 200) {
 }
 
 async function youtubeDataApi(endpoint, options = {}) {
+  const session = youtubeOAuthSession;
   const token = await validYouTubeToken(true);
-  const response = await fetchWithTimeout(`https://www.googleapis.com/youtube/v3${endpoint}`, {
-    ...options,
-    headers: {
-      Authorization: `Bearer ${token.access_token}`,
-      'Content-Type': 'application/json',
-      'User-Agent': UA,
-      ...(options.headers || {}),
-    },
-  }, 20000);
-  const data = await response.json().catch(() => ({}));
-  if (!response.ok) {
-    const message = data && data.error && data.error.message || `YouTube Data API HTTP ${response.status}`;
-    if (response.status === 401) clearYouTubeToken();
-    throw Object.assign(new Error(message), { status: response.status });
+  try {
+    return await youtubeDataApiWithAccessToken(endpoint, token.access_token, options);
+  } catch (error) {
+    if (error.status === 401 && session === youtubeOAuthSession) discardYouTubeOAuthToken();
+    throw error;
   }
-  return data;
 }
 
 async function completeYouTubeLogin(query) {
   cleanYouTubeAuthTransactions();
   const state = String(query && query.state || '');
   const pending = youtubeAuthRequests.get(state);
-  if (query && query.error) {
-    youtubeAuthRequests.delete(state);
-    youtubeAuthResults.set(state, { state, complete: true, ok: false, error: String(query.error), createdAt: Date.now() });
-    throw Object.assign(new Error(String(query.error)), { status: 400 });
-  }
-  if (!pending || !query || !query.code) throw Object.assign(new Error('YOUTUBE_OAUTH_STATE_INVALID'), { status: 400 });
+  if (!pending) throw youtubeAuthError('YOUTUBE_OAUTH_STATE_INVALID');
   youtubeAuthRequests.delete(state);
-  const config = providerConfig();
-  if (pending.clientId !== config.youtubeClientId) throw Object.assign(new Error('YOUTUBE_OAUTH_CLIENT_CHANGED'), {status: 400});
-  const token = await youtubeTokenRequest({
-    client_id: config.youtubeClientId,
-    ...(config.youtubeClientSecret ? { client_secret: config.youtubeClientSecret } : {}),
-    code: String(query.code),
-    code_verifier: pending.verifier,
-    redirect_uri: pending.redirectUri,
-    grant_type: 'authorization_code',
-  });
-  const stored = {
-    ...token,
-    obtainedAt: Date.now(),
-    expiresAt: Date.now() + Math.max(30, Number(token.expires_in || 3600) - 30) * 1000,
-  };
-  if (!writeYouTubeToken(stored)) throw Object.assign(new Error('YOUTUBE_TOKEN_SAVE_FAILED'), { status: 500 });
-  const status = await youtubeLoginStatus(pending.redirectUri.replace(/\/api\/youtube\/callback$/, ''));
-  const result = { state, complete: true, ok: true, status, createdAt: Date.now() };
-  youtubeAuthResults.set(state, result);
-  return result;
+  try {
+    if (query.error) throw youtubeAuthError(query.error === 'access_denied' ? 'access_denied' : 'YOUTUBE_OAUTH_DENIED');
+    if (!query.code) throw youtubeAuthError('YOUTUBE_OAUTH_CODE_MISSING');
+    const config = providerConfig();
+    if (pending.clientId !== config.youtubeClientId) throw youtubeAuthError('YOUTUBE_OAUTH_CLIENT_CHANGED');
+    const token = await youtubeTokenRequest({
+      client_id: config.youtubeClientId,
+      ...(config.youtubeClientSecret ? { client_secret: config.youtubeClientSecret } : {}),
+      code: String(query.code),
+      code_verifier: pending.verifier,
+      redirect_uri: pending.redirectUri,
+      grant_type: 'authorization_code',
+    });
+    // Logout and client changes clear the result map, including any exchange
+    // still in flight. Validate this token before replacing a previous account.
+    if (!youtubeAuthResults.has(state)) throw youtubeAuthError('YOUTUBE_OAUTH_STATE_INVALID');
+    const status = await youtubeProfileStatus(token.access_token, pending.redirectUri);
+    if (!youtubeAuthResults.has(state)) throw youtubeAuthError('YOUTUBE_OAUTH_STATE_INVALID');
+    if (!writeYouTubeToken(token)) throw youtubeAuthError('YOUTUBE_TOKEN_SAVE_FAILED', 500);
+    youtubeOAuthSession = {};
+    const result = { state, complete: true, ok: true, status, createdAt: Date.now() };
+    youtubeAuthResults.set(state, result);
+    return result;
+  } catch (error) {
+    if (youtubeAuthResults.has(state)) {
+      youtubeAuthResults.set(state, { state, complete: true, ok: false, error: error.message, createdAt: Date.now() });
+    }
+    throw error;
+  }
 }
 
-async function youtubeLoginResult(state, baseUrl = '') {
+async function youtubeLoginResult(state) {
   cleanYouTubeAuthTransactions();
   const key = String(state || '');
-  const result = youtubeAuthResults.get(key);
-  if (result && result.complete) return result;
-  const status = await youtubeLoginStatus(baseUrl).catch(() => null);
-  if (status && status.loggedIn) {
-    const complete = { state: key, complete: true, ok: true, status, createdAt: Date.now() };
-    youtubeAuthResults.set(key, complete);
-    return complete;
+  return youtubeAuthResults.get(key) || { state: key, complete: true, ok: false, error: 'YOUTUBE_OAUTH_STATE_INVALID' };
+}
+
+async function youtubeProfileStatus(accessToken, redirectUri) {
+  try {
+    const channels = await youtubeDataApiWithAccessToken('/channels?part=snippet,contentDetails&mine=true&maxResults=50', accessToken);
+    const channel = Array.isArray(channels.items) && channels.items[0] || {};
+    const snippet = channel.snippet || {};
+    const thumbnails = snippet.thumbnails || {};
+    return {
+      provider: 'youtube', loggedIn: true, configured: true, quickLoginAvailable: true,
+      advancedConfigured: true, authMode: 'official', userId: channel.id || '', nickname: snippet.title || 'YouTube',
+      avatar: thumbnails.default && thumbnails.default.url || thumbnails.medium && thumbnails.medium.url || '',
+      redirectUri,
+    };
+  } catch (error) {
+    if (error.status === 401) throw youtubeAuthError('YOUTUBE_LOGIN_REQUIRED', 401);
+    // Disabled Data API, quota and temporary network errors need not discard
+    // an otherwise valid authorization. Retry the profile on the next check.
+    return {
+      provider: 'youtube', loggedIn: true, authorized: true, profilePending: true,
+      configured: true, quickLoginAvailable: true, advancedConfigured: true,
+      authMode: 'official', userId: '', nickname: 'YouTube Music', avatar: '',
+      profileError: 'YOUTUBE_PROFILE_PENDING', redirectUri,
+    };
   }
-  return result || { state: key, complete: false, ok: true, pending: true };
 }
 
 async function youtubeLoginStatus(baseUrl = '') {
-  const config = providerConfig();
-  if (config.youtubeClientId) {
-    const token = await validYouTubeToken(false).catch(() => null);
-    if (token) {
-      try {
-        const channels = await youtubeDataApi('/channels?part=snippet,contentDetails&mine=true&maxResults=50');
-        const channel = Array.isArray(channels.items) && channels.items[0] || {};
-        const snippet = channel.snippet || {};
-        const thumbnails = snippet.thumbnails || {};
-        return {
-          provider: 'youtube', loggedIn: true, configured: true, quickLoginAvailable: true,
-          advancedConfigured: true, authMode: 'official', userId: channel.id || '', nickname: snippet.title || 'YouTube',
-          avatar: thumbnails.default && thumbnails.default.url || thumbnails.medium && thumbnails.medium.url || '',
-          redirectUri: youtubeRedirectUri(baseUrl),
-        };
-      } catch (error) {
-        if (Number(error && error.status) === 401) {
-          clearYouTubeToken();
-        } else {
-          // OAuth already completed and the token is valid. A disabled YouTube
-          // Data API, an empty channel list, rate limiting or a temporary
-          // profile failure must not make the desktop app look logged out.
-          return {
-            provider: 'youtube', loggedIn: true, authorized: true, profilePending: true,
-            configured: true, quickLoginAvailable: true, advancedConfigured: true,
-            authMode: 'official', userId: '', nickname: 'YouTube Music', avatar: '',
-            profileError: error && (error.message || String(error)) || 'YOUTUBE_PROFILE_PENDING',
-            redirectUri: youtubeRedirectUri(baseUrl),
-          };
-        }
+  const configured = !!providerConfig().youtubeClientId;
+  const redirectUri = youtubeRedirectUri(baseUrl);
+  const session = youtubeOAuthSession;
+  let message = configured ? 'YOUTUBE_OAUTH_READY' : 'YOUTUBE_CLIENT_ID_REQUIRED';
+  if (configured) {
+    try {
+      const token = await validYouTubeToken(false);
+      if (token && session === youtubeOAuthSession) {
+        const status = await youtubeProfileStatus(token.access_token, redirectUri);
+        if (session === youtubeOAuthSession) return status;
+      }
+    } catch (error) {
+      if (session === youtubeOAuthSession) {
+        if (error.message === 'YOUTUBE_LOGIN_REQUIRED') discardYouTubeOAuthToken();
+        else message = error.message;
       }
     }
   }
-
+  // A newer login may have replaced this session while we were waiting.
+  if (session !== youtubeOAuthSession && !youtubeOAuthSession.reauthRequired) return youtubeLoginStatus(baseUrl);
+  const reauthRequired = !!youtubeOAuthSession.reauthRequired;
   return {
-    provider: 'youtube', loggedIn: false, configured: !!config.youtubeClientId,
-    quickLoginAvailable: !!config.youtubeClientId, advancedConfigured: !!config.youtubeClientId,
-    authMode: 'official',
-    message: config.youtubeClientId ? 'YOUTUBE_OAUTH_READY' : 'YOUTUBE_CLIENT_ID_REQUIRED',
-    redirectUri: youtubeRedirectUri(baseUrl),
+    provider: 'youtube', loggedIn: false, configured, quickLoginAvailable: configured,
+    advancedConfigured: configured, authMode: 'official', reauthRequired,
+    message: reauthRequired ? 'YOUTUBE_LOGIN_REQUIRED' : message, redirectUri,
   };
 }
 
@@ -1476,7 +1517,16 @@ async function youtubeAccountPlaylistTracks(playlistId, limit = 200) {
 
 function youtubeCallbackHtml(success, message) {
   const title = success ? 'YouTube connected' : 'YouTube connection failed';
-  const detail = success ? 'Your YouTube playlists are now available in ShinaYuu Music. You can close this window.' : `YouTube could not be connected: ${message || ''}`;
+  let detail = 'You can close this window and return to ShinaYuu Music.';
+  if (!success) {
+    if (message === 'YOUTUBE_CLIENT_SECRET_REQUIRED' || message === 'YOUTUBE_OAUTH_CLIENT_INVALID') {
+      detail = 'In ShinaYuu Music, enter the client ID and client secret from the same Google Desktop app, then try again.';
+    } else if (message === 'access_denied') {
+      detail = 'Google sign-in was cancelled. You can close this window.';
+    } else {
+      detail = 'Return to ShinaYuu Music and try signing in again. ' + (message || '');
+    }
+  }
   return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>${title}</title><style>body{margin:0;background:#070809;color:#fff;font-family:Inter,Segoe UI,sans-serif;display:grid;place-items:center;min-height:100vh}.card{width:min(560px,88vw);padding:34px;border:1px solid rgba(255,255,255,.12);border-radius:22px;background:rgba(255,255,255,.055);box-shadow:0 24px 80px rgba(0,0,0,.45)}h1{font-size:25px;margin:0 0 12px}p{line-height:1.7;color:rgba(255,255,255,.72)}</style></head><body><div class="card"><h1>${htmlEscape(title)}</h1><p>${htmlEscape(detail)}</p></div><script>setTimeout(()=>window.close(),1800)</script></body></html>`;
 }
 
@@ -5315,7 +5365,13 @@ async function resolveYouTubeVideoBackground(videoId, quality = 'auto', options 
   }
   const mode = normalizeBackgroundVideoQuality(quality);
 
-  if (options.refresh && !options.compatibility && !options.deadlineAt && !options.hls) recentMvSources.delete(id);
+  // The audio resolver can return matching renditions after the MV lookup.
+  // This one-shot check must never launch a second extraction or contact a provider.
+  if (options.playback) {
+    const stream = knownMvStream(id, quality, options) || knownMvStream(id, quality, options, true);
+    if (stream) return stream;
+    throw Object.assign(new Error('MV_PLAYBACK_UNAVAILABLE'), {code: 'MV_PLAYBACK_UNAVAILABLE', status: 404});
+  }
   if (options.hls) {
     const stream = knownMvStream(id, quality, options, true);
     if (stream) return stream;
@@ -5365,8 +5421,10 @@ async function resolveYouTubeVideoBackground(videoId, quality = 'auto', options 
   }
 
   if (!options.deadlineAt) {
+    // A normal retry prefers fresh metadata, but a failed extraction must
+    // not discard a usable rendition returned by the audio resolver.
     const alternative = (!options.refresh && knownMvStream(id, quality, options)) ||
-      knownMvStream(id, quality, options, true);
+      (!options.compatibility && !options.refresh && knownMvStream(id, quality, options, true));
     if (alternative) return alternative;
   }
 
@@ -5402,6 +5460,10 @@ async function resolveYouTubeVideoBackground(videoId, quality = 'auto', options 
       compatibility: !!(options && options.compatibility),
     };
   } catch (innertubeError) {
+    if (options.refresh && !options.compatibility && !options.deadlineAt) {
+      const saved = knownMvStream(id, quality, options) || knownMvStream(id, quality, options, true);
+      if (saved) return saved;
+    }
     const authFailure = String(ytDlpError && ytDlpError.code || '').toUpperCase() === 'YOUTUBE_AUTH_REQUIRED';
     const error = new Error(authFailure
       ? ytDlpError.message

@@ -1,5 +1,12 @@
 # Changelog
 
+## 2.2.7 — MV and Google sign-in
+
+- When video fails before audio starts, check once for matching video as soon as the current track plays. Keep the previous track’s clock out of the new video.
+- Try a direct source after an HLS failure. Preserve usable video from the active track when a manual refresh fails.
+- Preserve YouTube Video selection in saved playlists and queues.
+- Report failed or cancelled Google sign-in even when an older account is connected. Ignore late credentials after sign-out and explain when Google requires the Desktop app secret.
+
 ## 2.2.6 — YouTube video recovery
 
 - Checks for a usable direct format before accepting a source. Reuses matching video renditions from the current track and avoids retrying a failed format when possible.

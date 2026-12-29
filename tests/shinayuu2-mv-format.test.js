@@ -255,3 +255,37 @@ test('The library uses a single fixed-tier response without a second network cal
   assert.equal(stream.url,avc.url);
   assert.equal(requested,1);
 });
+
+test('Late MV lookup is local, scoped to the playing ID, expiring and survives a failed manual refresh', async () => {
+  const f = fixture(new Error('offline'));
+  const lookup = (key = id) => f.api.resolveYouTubeVideoBackground(key, 'max', {playback:true});
+  await assert.rejects(lookup(), {code:'MV_PLAYBACK_UNAVAILABLE'});
+  assert.equal(f.calls.length,0);
+  await assert.rejects(f.api.resolveYouTubeVideoBackground(id,'max'));
+  const before = f.calls.length;
+  f.ctx.rememberMvRenditions(id, {id,formats:[avc,hlsRow]});
+  await assert.rejects(lookup('another-id'), {code:'MV_PLAYBACK_UNAVAILABLE'});
+  assert.equal((await lookup()).url,avc.url);
+  assert.equal(f.calls.length,before);
+  assert.equal((await f.api.resolveYouTubeVideoBackground(id,'max',{refresh:true})).url,avc.url);
+  assert(f.calls.length>before);
+  f.advance(10*60*1000+1);
+  await assert.rejects(lookup(), {code:'MV_PLAYBACK_UNAVAILABLE'});
+});
+
+test('A failed HLS first frame can reach the independent direct client once', async () => {
+  const f = fixture({id,formats:[hlsRow]});
+  let calls=0;
+  f.client={getStreamingData: async () => {
+    ++calls;
+    return {...avc,itag:137,has_video:true,mime_type:'video/mp4'};
+  }};
+  const hls = await f.api.resolveYouTubeVideoBackground(id,'max');
+  assert.equal(hls.transport,'hls');
+  assert.equal(calls,0);
+  const direct = await f.api.resolveYouTubeVideoBackground(id,'max',{compatibility:true, refresh:true, avoid:hls.formatId});
+  assert.equal(calls,1);
+  assert.equal(direct.url,avc.url);
+  assert.equal(direct.engine,'youtubei.js-video-fast');
+  assert.equal((await f.api.resolveYouTubeVideoBackground(id,'max',{hls:true})).transport,'hls');
+});

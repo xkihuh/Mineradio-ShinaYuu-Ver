@@ -4461,6 +4461,7 @@ async function handleModernMusicRoute(req, res, url, pn) {
       const avoid = url.searchParams.get('avoid') || '';
       if (/^[a-zA-Z0-9_.-]{1,64}$/.test(avoid)) options.avoid = avoid;
       if (url.searchParams.get('hls') === '1') options.hls = true;
+      if (url.searchParams.get('playback') === '1') options.playback = true;
       const data = await musicProviders.resolveYouTubeVideoBackground(id, quality, options);
       // Only the local stream URL is needed by the video element. Keep
       // upstream cookies and signed query strings in the server's token map.
@@ -4472,7 +4473,7 @@ async function handleModernMusicRoute(req, res, url, pn) {
       if (res.destroyed) return;
       const code = /^(?:YOUTUBE|YTDLP|MV)_[A-Z0-9_]{1,64}$/.test(error.code || '') ? error.code : 'YOUTUBE_BACKGROUND_VIDEO_UNAVAILABLE';
       const status = Number(error.status);
-      console.error('[YouTubeBackgroundVideo]', code);
+      if (code !== 'MV_PLAYBACK_UNAVAILABLE') console.error('[YouTubeBackgroundVideo]', code);
       sendJSON(res, {
         url: null,
         proxyUrl: null,

@@ -253,6 +253,25 @@ var SHINAYUU_224_DESKTOP_TEXT={
   ]
 };
 Object.assign(SOURCE,SHINAYUU_224_DESKTOP_TEXT);
+var SHINAYUU_227_TEXT={
+  "Dùng thông tin OAuth loại Desktop app của bạn": [
+    "Dùng thông tin OAuth loại Desktop app của bạn",
+    "Use your Desktop app OAuth credentials"
+  ],
+  "(nếu Google yêu cầu)": [
+    "(nếu Google yêu cầu)",
+    "(if required by Google)"
+  ],
+  "Google yêu cầu Client Secret. Hãy nhập Client ID và Client Secret của cùng một ứng dụng Google Desktop.": [
+    "Google yêu cầu Client Secret. Hãy nhập Client ID và Client Secret của cùng một ứng dụng Google Desktop.",
+    "Google requires a client secret. Enter the client ID and secret from the same Google Desktop app."
+  ],
+  "Google từ chối thông tin ứng dụng. Hãy kiểm tra Client ID và Client Secret của ứng dụng Google Desktop.": [
+    "Google từ chối thông tin ứng dụng. Hãy kiểm tra Client ID và Client Secret của ứng dụng Google Desktop.",
+    "Google rejected these credentials. Check your Google Desktop app client ID and secret."
+  ]
+};
+Object.assign(SOURCE,SHINAYUU_227_TEXT);
 var SHINAYUU_226_TEXT={
   "YouTube không cho phép nhúng video này.": [
     "YouTube không cho phép nhúng video này.",

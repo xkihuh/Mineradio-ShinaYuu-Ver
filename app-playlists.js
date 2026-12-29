@@ -64,7 +64,12 @@ function sanitizeTrack(track) {
     type: asText(track.type || provider, provider),
     spotifyId: asText(track.spotifyId || (provider === 'spotify' ? id : '')),
     spotifyUri: asText(track.spotifyUri || (provider === 'spotify' ? `spotify:track:${id}` : '')),
+    // Both YouTube catalogs can use the same legacy provider and track ID.
+    youtubeId: asText(track.youtubeId),
     videoId: asText(track.videoId || (provider === 'youtube' ? id : '')),
+    sourceType: asText(track.sourceType),
+    youtubeSourceType: asText(track.youtubeSourceType),
+    youtubeSurface: asText(track.youtubeSurface),
     mid: asText(track.mid || ''),
     songmid: asText(track.songmid || ''),
     name: asText(track.name || track.title || 'Bài hát'),
