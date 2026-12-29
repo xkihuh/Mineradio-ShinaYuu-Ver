@@ -5,7 +5,7 @@ on:
 permissions:
   contents: read
 env:
-  SOURCE_SHA: 'f36f55f8b4b667c7a6647ea6abd3e8f96717bbba'
+  SOURCE_SHA: '80f8b0cf28b04caa1038094cadc8f12c6e15b310'
   RELEASE_ID: '501674782'
   BASE_SHA: 'b40a4251ae11a5ef998e45fc7e7314ef007ba384'
 jobs:
@@ -41,7 +41,7 @@ jobs:
           npm run prepare:renderer
           cmp public/js/shinayuu-index-bundle.js ../renderer.js
           node tools/audit-i18n.js
-          node --test tests/shinayuu2-video-queue.test.js tests/shinayuu2-search-providers.test.js tests/shinayuu2-lyrics-source-timing.test.js tests/shinayuu2-lyrics-recording-match.test.js tests/shinayuu2-manual-lyrics-clock.test.js tests/shinayuu2-queue-automix-ownership.test.js tests/shinayuu2-visual-sleep.test.js tests/shinayuu2-desktop-oauth.test.js tests/shinayuu2-mv-*.test.js tests/shinayuu2-lyric-rewind.test.js tests/shinayuu2-progress-seek.test.js tests/shinayuu2-youtube-mv-quality-r1.test.js
+          node --test tests/shinayuu2-spotify-ownership.test.js tests/shinayuu2-video-queue.test.js tests/shinayuu2-search-providers.test.js tests/shinayuu2-lyrics-source-timing.test.js tests/shinayuu2-lyrics-recording-match.test.js tests/shinayuu2-manual-lyrics-clock.test.js tests/shinayuu2-queue-automix-ownership.test.js tests/shinayuu2-visual-sleep.test.js tests/shinayuu2-desktop-oauth.test.js tests/shinayuu2-mv-*.test.js tests/shinayuu2-lyric-rewind.test.js tests/shinayuu2-progress-seek.test.js tests/shinayuu2-youtube-mv-quality-r1.test.js
           node tools/build-update-patch.js --from-dir ../previous --from-version 2.2.6
       - name: Extract and authenticate the released 2.2.6 runtime without executing the installer
         working-directory: target
@@ -119,13 +119,13 @@ jobs:
       - name: Build and verify NSIS
         working-directory: target
         run: npm run installer:win:prepackaged
-      - name: Diagnose offline MV playback and EME in a disposable packaged runtime
+      - name: Check MV playback and probe Widevine in the packaged Windows runtime
         if: runner.environment == 'github-hosted'
-        continue-on-error: true
         timeout-minutes: 4
         working-directory: target
         shell: pwsh
         env:
+          SHINAYUU_SMOKE_COMPONENTS: '1'
           SHINAYUU_SMOKE_RUNNER: ${{ runner.environment }}
         run: |
           $ErrorActionPreference = 'Stop'
@@ -173,6 +173,22 @@ jobs:
           for file in "$exe" "$exe.sha256.txt" "$exe.blockmap" "$exe.blockmap.sha256.txt" latest.yml "updates/$patch" "updates/$patch.sha256.txt"; do
             check_draft
             filename=${file##*/}
+            # Replace only our own unpublished first build, whose assets were backed up and verified.
+            case "$filename" in
+              latest.yml) previous=961825606 ;;
+              ShinaYuu-Music-2.2.6-to-2.2.7.patch.json) previous=961825693 ;;
+              ShinaYuu-Music-2.2.6-to-2.2.7.patch.json.sha256.txt) previous=961826594 ;;
+              ShinaYuu-Music-2.2.7-Setup.exe) previous=961823859 ;;
+              ShinaYuu-Music-2.2.7-Setup.exe.blockmap) previous=961825397 ;;
+              ShinaYuu-Music-2.2.7-Setup.exe.blockmap.sha256.txt) previous=961825514 ;;
+              ShinaYuu-Music-2.2.7-Setup.exe.sha256.txt) previous=961825296 ;;
+              *) exit 1 ;;
+            esac
+            prior=$(gh api "repos/$GH_REPO/releases/$RELEASE_ID" | jq -r --arg name "$filename" '.assets[]|select(.name==$name)|.id')
+            if test -n "$prior"; then
+              test "$prior" = "$previous"
+              gh api --method DELETE "repos/$GH_REPO/releases/assets/$prior"
+            fi
             checksum=$(sha256sum "$file" | cut -d' ' -f1)
             curl --fail --silent --show-error -H "Authorization: Bearer $GH_TOKEN" -H 'Content-Type: application/octet-stream' \
               --data-binary "@$file" "https://uploads.github.com/repos/$GH_REPO/releases/$RELEASE_ID/assets?name=$filename" | \
