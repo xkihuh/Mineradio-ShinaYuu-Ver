@@ -197,7 +197,9 @@ async function run() {
   });
   await page.waitForFunction(()=>document.querySelector('#shinayuu-mv-hint').textContent.includes('YT 150'));
   assert.equal(embeds.at(-1),'/embed/latetest001');
-  assert.equal(page.frames().filter(f=>f.url().includes('latetest001')).length,0);
+  // The browser may deliver its frameDetached notification after the DOM
+  // mutation and error hint. Assert the actual removal in the renderer.
+  await page.waitForSelector('#shinayuu-mv-embed',{state:'detached'});
   await page.waitForTimeout(800);
   const matching=id=>lookups.filter(u=>u.searchParams.get('id')===id);
   assert.equal(matching('latetest001').length,1);
