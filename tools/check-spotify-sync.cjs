@@ -18,7 +18,7 @@ const songs = [1, 2, 1, 3].map(n => {
     name: 'Fixture track ' + n, duration: 185000, artist: 'Sample', artists: [{ name: 'Sample' }] };
 });
 
-async function check(page, root = defaultRoot) {
+async function check(page, root = defaultRoot, componentReady = true) {
   const contextUri = 'spotify:playlist:' + first.id;
   const contextRequests = [];
   let denyContext = false;
@@ -81,11 +81,15 @@ async function check(page, root = defaultRoot) {
     }
     return json({});
   });
-  await page.addInitScript(device => {
+  await page.addInitScript(({device, componentReady}) => {
     localStorage.setItem('mineradio-startup-fast-skip-v1', '1');
     localStorage.setItem('mineradio-visual-guide-seen-v2', '1');
     localStorage.setItem('mineradio-playlist-panel-pinned-v1', '1');
-    window.desktopWindow = { isDesktop: true, onStateChange() {} };
+    window.desktopWindow = { isDesktop: true, onStateChange() {},
+      async getShinaYuuRuntimeStatus() {
+        return {widevineReady:componentReady,castlabsComponentsReady:componentReady,castlabsComponentsSupported:true};
+      }
+    };
     window.Spotify = { Player: class {
       constructor() { window.sdkFixture = this; this.handlers = {}; }
       addListener(event, fn) { this.handlers[event] = fn; }
@@ -106,7 +110,7 @@ async function check(page, root = defaultRoot) {
           } } };
       }
     } };
-  }, device);
+  }, {device,componentReady});
   const card = page.locator('.pl-card[data-playlist-provider="spotify"][data-playlist-id="' + album.id + '"]');
   const titles = page.locator('.pl-detail-row-title');
   async function openPlaylist() {
@@ -126,7 +130,7 @@ async function check(page, root = defaultRoot) {
     assert.deepEqual(plays, expectedPlays);
   }
   try {
-    await page.goto('http://localhost/', { waitUntil: 'domcontentloaded', timeout: 45000 });
+    await page.goto('http://localhost/?runtime=castlabs-electron', { waitUntil: 'domcontentloaded', timeout: 45000 });
     await page.waitForSelector('body.empty-home-active #empty-home.sy-orbit-on');
     await page.waitForFunction(() => window.spotifyPlaylists?.length === 2);
     assert.deepEqual(await page.evaluate(() => spotifyPlaylists.map(pl => pl.id)), [first.id, album.id]);
