@@ -5,7 +5,7 @@ on:
 permissions:
   contents: read
 env:
-  SOURCE_SHA: '16a85a2c7dbf637ab0a01839758f2c9b86abf96d'
+  SOURCE_SHA: 'c43ea62e1dd9a5b9892de6c3d761350ab599b837'
   RELEASE_ID: '507569195'
   BASE_SHA: '80f8b0cf28b04caa1038094cadc8f12c6e15b310'
 jobs:
