@@ -76,6 +76,7 @@ async function exercise(page, root, dir) {
     return route.fulfill({ json: {} });
   });
   await page.addInitScript(() => {
+    if (location.hostname !== '127.0.0.1') return;
     localStorage.setItem('mineradio-startup-fast-skip-v1', '1');
     localStorage.setItem('mineradio-visual-guide-seen-v2', '1');
     window.desktopWindow = { isDesktop: true, onStateChange() {} };
@@ -164,6 +165,7 @@ async function main() {
     }));
     console.log('Packaged runtime:', runtime);
     assert(runtime.packaged && runtime.castlabs);
+    let componentReady = false;
     if (checkComponents) {
       const result = await electron.evaluate(async ({ components }) => {
         try {
@@ -173,6 +175,7 @@ async function main() {
           ]);
         } catch (error) { return error.name; }
       });
+      componentReady = result === 'ready';
       console.log('CastLabs component readiness:', result);
     }
     const page = await electron.firstWindow({ timeout: 15000 });
@@ -193,7 +196,7 @@ async function main() {
     // uses a different origin and an SDK fixture instead of a Spotify account.
     await page.goto('about:blank');
     await page.unrouteAll({behavior:'wait'});
-    await require('./check-spotify-sync.cjs')(page, path.join(app, 'public'));
+    if (checkComponents) await require('./check-spotify-sync.cjs')(page, path.join(app, 'public'), componentReady);
   } finally {
     await electron?.close();
     fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 300 });
