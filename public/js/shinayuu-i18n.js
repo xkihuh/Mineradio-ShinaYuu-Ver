@@ -253,6 +253,41 @@ var SHINAYUU_224_DESKTOP_TEXT={
   ]
 };
 Object.assign(SOURCE,SHINAYUU_224_DESKTOP_TEXT);
+var SHINAYUU_228_TEXT={
+  "Spotify không thể phát bài này trên tài khoản hiện tại.": [
+    "Spotify không thể phát bài này trên tài khoản hiện tại.",
+    "Spotify cannot play this track on the current account."
+  ],
+  "Spotify chưa trả về nội dung playlist. Hãy thử làm mới danh sách.": [
+    "Spotify chưa trả về nội dung playlist. Hãy thử làm mới danh sách.",
+    "Spotify did not return the contents of this playlist. Try refreshing it."
+  ],
+  "Spotify giới hạn xem danh sách bài. Bạn có thể thử phát playlist qua Spotify trong ứng dụng.": [
+    "Spotify giới hạn xem danh sách bài. Bạn có thể thử phát playlist qua Spotify trong ứng dụng.",
+    "Spotify restricts access to this track list. You can try playing the playlist with Spotify in the app."
+  ],
+  "Spotify đang giới hạn yêu cầu. Vui lòng thử lại sau.": [
+    "Spotify đang giới hạn yêu cầu. Vui lòng thử lại sau.",
+    "Spotify is limiting requests. Please try again later."
+  ],
+  "Spotify từ chối quyền truy cập playlist của tài khoản này.": [
+    "Spotify từ chối quyền truy cập playlist của tài khoản này.",
+    "Spotify denied access to playlists for this account."
+  ],
+  "Không đồng bộ được playlist Spotify.": [
+    "Không đồng bộ được playlist Spotify.",
+    "Unable to sync Spotify playlists."
+  ],
+  "Spotify không cho phép phát playlist này trên tài khoản hiện tại.": [
+    "Spotify không cho phép phát playlist này trên tài khoản hiện tại.",
+    "Spotify does not allow this account to play this playlist."
+  ],
+  "Spotify không cho phép chuyển bài lúc này.": [
+    "Spotify không cho phép chuyển bài lúc này.",
+    "Spotify cannot skip this track right now."
+  ]
+};
+Object.assign(SOURCE,SHINAYUU_228_TEXT);
 var SHINAYUU_227_TEXT={
   "Dùng thông tin OAuth loại Desktop app của bạn": [
     "Dùng thông tin OAuth loại Desktop app của bạn",

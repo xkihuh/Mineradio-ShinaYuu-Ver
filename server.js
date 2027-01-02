@@ -3792,7 +3792,9 @@ function modernProviderError(res, error, fallbackStatus = 500) {
     status,
     ...(error && error.provider ? { provider: error.provider } : {}),
     ...(error && error.code ? { code: error.code } : {}),
-    ...(error && error.reauthRequired ? { reauthRequired: true } : {}),
+    ...(typeof error?.reauthRequired === 'boolean' ? { reauthRequired: error.reauthRequired } : {}),
+    ...(Number(error?.retryAfterMs) > 0 ? { retryAfterMs: Number(error.retryAfterMs) } : {}),
+    ...(Number(error?.retryAt) > 0 ? { retryAt: Number(error.retryAt) } : {}),
     ...(error && error.requiredScopes ? { requiredScopes: error.requiredScopes } : {}),
     ...(error && error.optionalScopes ? { optionalScopes: error.optionalScopes } : {}),
     ...(error && error.grantedScopes ? { grantedScopes: error.grantedScopes } : {}),
@@ -4576,14 +4578,12 @@ async function handleModernMusicRoute(req, res, url, pn) {
 
   if (pn === '/api/user/playlists' || pn === '/api/spotify/user/playlists') {
     try {
-      const status = await musicProviders.spotifyLoginStatus(baseUrl);
-      if (!status.loggedIn) { sendJSON(res, { loggedIn: false, provider: 'spotify', playlists: [] }); return true; }
+      // Let the authenticated catalog request decide access. An optional
+      // profile lookup cannot tell us whether a private playlist is readable.
       const limit = Math.max(1, Math.min(50, parseInt(url.searchParams.get('limit') || '50', 10) || 50));
       const offset = Math.max(0, parseInt(url.searchParams.get('offset') || '0', 10) || 0);
-      const page = typeof musicProviders.spotifyUserPlaylistsPage === 'function'
-        ? await musicProviders.spotifyUserPlaylistsPage(limit, offset)
-        : { playlists: await musicProviders.spotifyUserPlaylists(limit, offset), total: 0, offset, nextOffset: offset, hasMore: false };
-      sendJSON(res, { loggedIn: true, provider: 'spotify', userId: status.userId, ...page });
+      const page = await musicProviders.spotifyUserPlaylistsPage(limit, offset);
+      sendJSON(res, { ok: true, loggedIn: true, provider: 'spotify', ...page });
     } catch (error) { modernProviderError(res, error); }
     return true;
   }
@@ -4604,7 +4604,8 @@ async function handleModernMusicRoute(req, res, url, pn) {
       const id = url.searchParams.get('id') || '';
       const limit = Math.max(1, Math.min(100, parseInt(url.searchParams.get('limit') || '100', 10) || 100));
       const offset = Math.max(0, parseInt(url.searchParams.get('offset') || '0', 10) || 0);
-      sendJSON(res, await musicProviders.spotifyPlaylistTracks(id, limit, offset));
+      const page = await musicProviders.spotifyPlaylistTracks(id, limit, offset);
+      sendJSON(res, { ok: true, loggedIn: true, provider: 'spotify', ...page });
     } catch (error) { modernProviderError(res, error); }
     return true;
   }

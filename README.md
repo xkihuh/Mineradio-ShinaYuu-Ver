@@ -1,4 +1,4 @@
-# ShinaYuu Music 2.2.7
+# ShinaYuu Music 2.2.8
 
 ## Spatial Home
 
@@ -14,6 +14,12 @@ Home now uses the original dashboard, playlist shelf and playback controls. The 
 - **MV** switches to the YouTube video and keeps it in sync with playback. The app can reuse a matching video rendition from the active track, try a different format and play unencrypted HLS through the local proxy. After an early video failure, the app checks once for matching video returned with the playing audio. A failed HLS stream can fall back to a direct source. The embedded YouTube player remains available when the video allows embedding. You can also select it under **DIY → Appearance → MV**. Playback restrictions still apply.
 - Seeking moves the 3D stage and desktop lyrics to the selected cue, including the highlight within a word when the source provides word timing. Seeking back into an instrumental intro clears the previous line until the first cue. Manual timing adjustments apply to both displays.
 - Lyrics prefer timestamps from the selected recording. The app checks the artist, edition, track length and cue order before using other catalogs such as QQ Music or NetEase. A music video with a different intro needs its own captions or successful alignment. If timing cannot be verified, the app can show text without highlighting it.
+
+## Spotify playlists
+
+Sign in to Spotify, open Playlists and select a playlist to view its tracks. Choose **Play playlist** to start at the beginning or select a track to start there. Tracks keep their playlist order, including repeats. The player skips unavailable entries and loads additional pages as needed. Turn off shuffle to follow the original order.
+
+Spotify can restrict access to the items of a followed playlist. When possible, **Play playlist** starts the playlist on the in-app Spotify device. Spotify then manages the queue, so the app displays the current track and supports Next and Previous when permitted. Playback requires Spotify Premium and a valid app authorization.
 
 ## Windows sign-in and playback
 
@@ -77,18 +83,18 @@ npm run release:win
 Installer dự kiến:
 
 ```text
-ShinaYuu-Music-2.2.7-Setup.exe
+ShinaYuu-Music-2.2.8-Setup.exe
 ```
 
 ## Phiên bản
 
 ```text
-Package version : 2.2.7
-Display version : 2.2.7
-Build version   : 2.2.7.0
+Package version : 2.2.8
+Display version : 2.2.8
+Build version   : 2.2.8.0
 ```
 
-## Windows release 2.2.7
+## Windows release 2.2.8
 
 ### Full installer
 
@@ -99,15 +105,15 @@ npm run release:win:skip-tests
 ### Full installer + patch from the previous source
 
 ```powershell
-npm run release:win:patch -- "D:\ShinaYuu\Release-Base\ShinaYuu-Music-2.2.6-SOURCE.zip"
+npm run release:win:patch -- "D:\ShinaYuu\Release-Base\ShinaYuu-Music-2.2.7-SOURCE.zip"
 ```
 
-The installer is written to `dist\ShinaYuu-Music-2.2.7-Setup.exe`. Patch files are written to `dist\updates\` and use the `2.2.6-to-2.2.7` naming pattern.
+The installer is written to `dist\ShinaYuu-Music-2.2.8-Setup.exe`. Patch files are written to `dist\updates\` and use the `2.2.7-to-2.2.8` naming pattern.
 
 ### Patch only
 
 ```powershell
-npm run patch -- "D:\ShinaYuu\Release-Base\ShinaYuu-Music-2.2.6-SOURCE.zip"
+npm run patch -- "D:\ShinaYuu\Release-Base\ShinaYuu-Music-2.2.7-SOURCE.zip"
 ```
 
 ## Acknowledgments

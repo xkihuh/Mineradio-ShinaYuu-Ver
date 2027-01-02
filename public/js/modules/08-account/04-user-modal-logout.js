@@ -58,12 +58,8 @@ function openProviderLogin(provider) {
   showLoginModal({ provider: provider });
 }
 function resetAllProviderRendererLoginState() {
-  youtubeLoginStatus = normalizeYouTubeLoginStatus(null);
-  spotifyLoginStatus = normalizeSpotifyLoginStatus(null);
-  loginStatus = Object.assign({}, youtubeLoginStatus);
-  youtubePlaylists = [];
-  spotifyPlaylists = [];
-  userPlaylists = userPlaylists.filter(function (item) { return item && item.provider !== 'youtube' && item.provider !== 'spotify'; });
+  clearProviderLogin('youtube');
+  clearProviderLogin('spotify');
   activeAccountProvider = 'youtube';
   dualAccountMode = false;
   renderUserBtn();
@@ -87,18 +83,13 @@ async function logoutActiveAccount() {
     if (provider === 'spotify') {
       if (typeof bridge.clearSpotifyMusicLogin === 'function') await bridge.clearSpotifyMusicLogin();
       else await apiJson('/api/spotify/logout');
-      spotifyLoginStatus = normalizeSpotifyLoginStatus(null);
-      spotifyPlaylists = [];
       showToast(localizeUiMessage('Đã đăng xuất Spotify.'));
     } else {
       if (typeof bridge.clearYouTubeMusicLogin === 'function') await bridge.clearYouTubeMusicLogin();
       else await apiJson('/api/youtube/logout');
-      youtubeLoginStatus = normalizeYouTubeLoginStatus(null);
-      loginStatus = Object.assign({}, youtubeLoginStatus);
-      youtubePlaylists = [];
       showToast(localizeUiMessage('Đã đăng xuất YouTube Music.'));
     }
-    userPlaylists = userPlaylists.filter(function (item) { return item && item.provider !== provider; });
+    clearProviderLogin(provider);
     activeAccountProvider = firstLoggedProvider();
     renderUserBtn();
     updateUserModalUi();

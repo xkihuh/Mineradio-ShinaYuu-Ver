@@ -1,5 +1,12 @@
 # Changelog
 
+## 2.2.8 — Spotify playlist sync and playback
+
+- Sync the Spotify catalog on startup, login and refresh, independently of YouTube. Discard late results after an account switch or sign-out.
+- Read paged Spotify playlists and tracks without skipping entries. Preserve intentional repeats, keep unavailable entries out of the playback queue and start at the selected row.
+- Use the official Spotify playlist context on the in-app device when Spotify restricts item access and permits playback. Confirm the playing context before updating the queue.
+- Distinguish authorization, access and rate-limit errors. Keep playlist retries separate from playback commands.
+
 ## 2.2.7 — MV and Google sign-in
 
 - When video fails before audio starts, check once for matching video as soon as the current track plays. Keep the previous track’s clock out of the new video.

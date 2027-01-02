@@ -331,21 +331,20 @@ async function beginProviderLogin(provider) {
     if (statusEl) statusEl.textContent = localizeUiMessage('Hãy hoàn tất đăng nhập trong trình duyệt. ShinaYuu sẽ tự nhận kết quả.');
     if (result.pending && result.state) await waitForProviderLogin(provider, result.state);
     if (provider === 'spotify') {
-      await refreshSpotifyLoginStatus();
+      await refreshSpotifyLoginStatus({ reloadPlaylists: true, newLogin: true });
       activeAccountProvider = 'spotify';
       if (!spotifyLoginStatus.loggedIn && spotifyLoginStatus.profilePending) {
         await new Promise(function (resolve) { setTimeout(resolve, 1200); });
-        await refreshSpotifyLoginStatus();
+        await refreshSpotifyLoginStatus({ reloadPlaylists: true });
       }
     } else {
-      await refreshYouTubeLoginStatus({ force: true });
+      await refreshYouTubeLoginStatus({ force: true, reloadPlaylists: true });
       activeAccountProvider = 'youtube';
     }
     if (!providerStatusObject(provider).loggedIn) throw new Error('LOGIN_STATUS_NOT_CONFIRMED');
     if (statusEl) { statusEl.className = 'ok'; statusEl.textContent = provider === 'spotify' ? localizeUiMessage('Spotify đã kết nối thành công.') : localizeUiMessage('YouTube Music đã kết nối thành công.'); }
     renderUserBtn();
     updateLoginProviderUi();
-    refreshUserPlaylists(true).catch(function () {});
     loadHomeDiscover(true).catch(function () {});
     return { ok: true, provider: provider };
   } catch (error) {
@@ -379,8 +378,8 @@ async function refreshSelectedProviderStatus() {
   if (statusEl) { statusEl.className = 'loading'; statusEl.textContent = localizeUiMessage('Đang làm mới trạng thái đăng nhập…'); }
   try {
     await loadProviderConfig(true);
-    if (loginProvider === 'spotify') await refreshSpotifyLoginStatus();
-    else await refreshYouTubeLoginStatus({ force: true });
+    if (loginProvider === 'spotify') await refreshSpotifyLoginStatus({ reloadPlaylists: true });
+    else await refreshYouTubeLoginStatus({ force: true, reloadPlaylists: true });
     if (statusEl) { statusEl.className = providerStatusObject(loginProvider).loggedIn ? 'ok' : ''; statusEl.textContent = loginProvider === 'spotify' ? spotifyLoginStatusText(spotifyLoginStatus) : youtubeLoginStatusText(youtubeLoginStatus); }
     updateLoginProviderUi();
     renderUserBtn();
@@ -401,20 +400,14 @@ async function logoutSelectedLoginProvider() {
     if (provider === 'spotify') {
       if (bridge && typeof bridge.clearSpotifyMusicLogin === 'function') await bridge.clearSpotifyMusicLogin();
       else await apiJson('/api/spotify/logout');
-      spotifyLoginStatus = normalizeSpotifyLoginStatus(null);
-      spotifyPlaylists = [];
     } else {
       if (bridge && typeof bridge.clearYouTubeMusicLogin === 'function') await bridge.clearYouTubeMusicLogin();
-      else if (bridge && typeof bridge.clearYouTubeMusicLogin === 'function') await bridge.clearYouTubeMusicLogin();
       else await apiJson('/api/youtube/logout');
-      youtubeLoginStatus = normalizeYouTubeLoginStatus(null);
-      youtubePlaylists = [];
     }
-    userPlaylists = userPlaylists.filter(function (item) { return item && normalizeLoginProviderKey(item.provider) !== provider; });
+    clearProviderLogin(provider);
     if (statusEl) { statusEl.className = 'ok'; statusEl.textContent = localizeUiMessage('Đã ngắt kết nối ') + providerDisplayName(provider) + '.'; }
     renderUserBtn();
     updateLoginProviderUi();
-    if (typeof renderUserPlaylistsList === 'function') renderUserPlaylistsList({ animate: false, preserveScroll: true });
     return { ok: true, provider: provider };
   } catch (error) {
     if (statusEl) { statusEl.className = 'fail'; statusEl.textContent = localizeUiMessage('Không thể ngắt kết nối: ') + (error.message || error); }

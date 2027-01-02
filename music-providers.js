@@ -23,6 +23,7 @@ const youtubeForcedAligner = require('./youtube-forced-aligner');
 const crossProviderLyrics = require('./desktop/cross-provider-lyrics');
 
 const spotifyTrackCache = new Map();
+const spotifyPlaylistSummaries = new Map();
 const youtubePodcastCache = new Map();
 const youtubeTrackCache = new Map();
 const providerSearchCache = new Map();
@@ -83,6 +84,8 @@ let spotifyRefreshPromise = null;
 let spotifyProfilePromise = null;
 let spotifyProfileRetryTimer = null;
 let spotifyRateLimitUntil = 0;
+let spotifyPlaylistRateLimitUntil = 0;
+let spotifySessionSerial = 0;
 
 const SPOTIFY_AUTH_TTL = 15 * 60 * 1000;
 const SPOTIFY_PROFILE_RETRY_FALLBACK = 15 * 1000;
@@ -2745,8 +2748,10 @@ function writeSpotifyToken(value) {
   }
 }
 
-function saveSpotifyToken(token) {
-  const current = spotifyToken();
+function saveSpotifyToken(token, newGrant = false) {
+  // Refreshes may omit the scope and refresh token. Never inherit either
+  // value, or a cached profile, across an authorization code exchange.
+  const current = newGrant ? {} : spotifyToken();
   const now = Date.now();
   const config = providerConfig();
   const merged = {
@@ -2764,6 +2769,7 @@ function saveSpotifyToken(token) {
     error.status = 500;
     throw error;
   }
+  if (newGrant) resetSpotifySession();
   return merged;
 }
 
@@ -2778,24 +2784,34 @@ function updateSpotifyTokenMetadata(patch) {
   return merged;
 }
 
-function clearSpotifyAuthRuntime() {
-  spotifyAuthRequests.clear();
-  spotifyAuthResults.clear();
+function assertSpotifySession(serial) {
+  if (serial !== spotifySessionSerial) {
+    throw Object.assign(new Error('SPOTIFY_SESSION_CHANGED'), { status: 409, code: 'SPOTIFY_SESSION_CHANGED' });
+  }
+}
+
+function resetSpotifySession() {
+  spotifySessionSerial++;
+  spotifyTrackCache.clear();
+  spotifyPlaylistSummaries.clear();
   spotifyProfilePromise = null;
   spotifyRefreshPromise = null;
   spotifyRateLimitUntil = 0;
+  spotifyPlaylistRateLimitUntil = 0;
   if (spotifyProfileRetryTimer) clearTimeout(spotifyProfileRetryTimer);
   spotifyProfileRetryTimer = null;
 }
 
 function clearSpotifyToken() {
   try { if (fs.existsSync(TOKEN_FILE)) fs.unlinkSync(TOKEN_FILE); } catch (_) {}
-  clearSpotifyAuthRuntime();
+  spotifyAuthRequests.clear();
+  spotifyAuthResults.clear();
+  resetSpotifySession();
 }
 
 function spotifyRetryAfterMs(response, fallback = SPOTIFY_PROFILE_RETRY_FALLBACK) {
   const raw = response && response.headers && response.headers.get ? response.headers.get('retry-after') : '';
-  const seconds = Number(raw);
+  const seconds = raw ? Number(raw) : NaN;
   if (Number.isFinite(seconds) && seconds >= 0) return Math.max(1000, Math.ceil(seconds * 1000));
   return fallback;
 }
@@ -2818,6 +2834,7 @@ async function fetchWithTimeout(url, options = {}, timeoutMs = SPOTIFY_REQUEST_T
 }
 
 async function spotifyTokenRequest(params) {
+  const session = spotifySessionSerial;
   const body = new URLSearchParams(params);
   const response = await fetchWithTimeout('https://accounts.spotify.com/api/token', {
     method: 'POST',
@@ -2828,14 +2845,20 @@ async function spotifyTokenRequest(params) {
     body,
   });
   const data = await response.json().catch(() => ({}));
+  assertSpotifySession(session);
   if (!response.ok) {
-    const error = new Error(data.error_description || data.error || `Spotify token HTTP ${response.status}`);
-    error.status = response.status;
+    const revoked = params.grant_type === 'refresh_token' && data?.error === 'invalid_grant';
+    const error = new Error(revoked ? 'SPOTIFY_LOGIN_REQUIRED' : `Spotify token HTTP ${response.status}`);
+    error.status = revoked ? 401 : response.status;
+    if (revoked) clearSpotifyToken();
     if (response.status === 429) {
       error.retryAfterMs = spotifyRetryAfterMs(response);
       error.retryAt = Date.now() + error.retryAfterMs;
     }
     throw error;
+  }
+  if (typeof data?.access_token !== 'string' || !data.access_token.trim()) {
+    throw Object.assign(new Error('SPOTIFY_TOKEN_INVALID'), { status: 502 });
   }
   // Persist the exact OAuth client that issued this token. This keeps
   // catalogue search and refresh working even when the user config file is
@@ -2847,11 +2870,12 @@ async function spotifyTokenRequest(params) {
     data.profileRetryAt = 0;
     data.profileRetryCount = 0;
   }
-  return saveSpotifyToken(data);
+  return saveSpotifyToken(data, params.grant_type === 'authorization_code');
 }
 
 async function refreshSpotifyAccessToken() {
   if (spotifyRefreshPromise) return spotifyRefreshPromise;
+  const session = spotifySessionSerial;
   spotifyRefreshPromise = (async () => {
     const config = providerConfig();
     const token = spotifyToken();
@@ -2866,7 +2890,7 @@ async function refreshSpotifyAccessToken() {
   try {
     return await spotifyRefreshPromise;
   } finally {
-    spotifyRefreshPromise = null;
+    if (session === spotifySessionSerial) spotifyRefreshPromise = null;
   }
 }
 
@@ -2882,7 +2906,7 @@ async function validSpotifyToken(required = false) {
     token = await refreshSpotifyAccessToken();
   } catch (error) {
     console.warn('[SpotifyAuth] refresh failed:', error.message);
-    if (error.status === 400 || error.status === 401) clearSpotifyToken();
+    if (required) throw error;
     token = null;
   }
   if (required && (!token || !token.access_token)) {
@@ -2894,14 +2918,19 @@ async function validSpotifyToken(required = false) {
 }
 
 async function spotifyApi(endpoint, options = {}) {
-  if (!options.ignoreRateLimit && spotifyRateLimitUntil > Date.now()) {
+  const session = spotifySessionSerial;
+  // Playlist reads have their own backoff. A throttled sync must not prevent
+  // the user from controlling an active Spotify Connect device.
+  const rateLimitUntil = options.playlistRead ? spotifyPlaylistRateLimitUntil : spotifyRateLimitUntil;
+  if (!options.ignoreRateLimit && rateLimitUntil > Date.now()) {
     const error = new Error('SPOTIFY_RATE_LIMITED');
     error.status = 429;
-    error.retryAt = spotifyRateLimitUntil;
-    error.retryAfterMs = Math.max(1000, spotifyRateLimitUntil - Date.now());
+    error.retryAt = rateLimitUntil;
+    error.retryAfterMs = Math.max(1000, rateLimitUntil - Date.now());
     throw error;
   }
   let token = await validSpotifyToken(options.required !== false);
+  assertSpotifySession(session);
   if (!token || !token.access_token) return null;
   const headers = {
     Authorization: `Bearer ${token.access_token}`,
@@ -2914,8 +2943,11 @@ async function spotifyApi(endpoint, options = {}) {
     body: options.body,
   }, options.timeoutMs || SPOTIFY_REQUEST_TIMEOUT);
   let response = await request();
+  assertSpotifySession(session);
   if (response.status === 401 && token.refresh_token) {
-    token = await refreshSpotifyAccessToken();
+    const latest = spotifyToken();
+    token = latest.access_token && latest.access_token !== token.access_token ? latest : await refreshSpotifyAccessToken();
+    assertSpotifySession(session);
     if (!token || !token.access_token) {
       const error = new Error('SPOTIFY_LOGIN_REQUIRED');
       error.status = 401;
@@ -2923,9 +2955,11 @@ async function spotifyApi(endpoint, options = {}) {
     }
     headers.Authorization = `Bearer ${token.access_token}`;
     response = await request();
+    assertSpotifySession(session);
   }
   if (response.status === 204) return {};
   const data = await response.json().catch(() => ({}));
+  assertSpotifySession(session);
   if (!response.ok) {
     const spotifyError = data && data.error || {};
     const reason = String(spotifyError.reason || data.reason || '').trim();
@@ -2946,7 +2980,8 @@ async function spotifyApi(endpoint, options = {}) {
     if (response.status === 429) {
       error.retryAfterMs = spotifyRetryAfterMs(response);
       error.retryAt = Date.now() + error.retryAfterMs;
-      spotifyRateLimitUntil = Math.max(spotifyRateLimitUntil, error.retryAt);
+      if (options.playlistRead) spotifyPlaylistRateLimitUntil = Math.max(spotifyPlaylistRateLimitUntil, error.retryAt);
+      else spotifyRateLimitUntil = Math.max(spotifyRateLimitUntil, error.retryAt);
     }
     throw error;
   }
@@ -3310,6 +3345,7 @@ function scheduleSpotifyProfileRefresh(delayMs) {
 }
 
 async function ensureSpotifyProfile(options = {}) {
+  const session = spotifySessionSerial;
   const current = spotifyToken();
   const cached = cachedSpotifyProfile(current);
   if (cached && !options.force) return cached;
@@ -3326,6 +3362,7 @@ async function ensureSpotifyProfile(options = {}) {
   spotifyProfilePromise = (async () => {
     try {
       const raw = await spotifyApi('/me', { required: true });
+      assertSpotifySession(session);
       const profile = normalizeSpotifyProfile(raw);
       if (!profile.id) {
         const error = new Error('SPOTIFY_PROFILE_INVALID');
@@ -3341,6 +3378,7 @@ async function ensureSpotifyProfile(options = {}) {
       console.log(`[SpotifyAuth] profile cached user=${profile.id}`);
       return profile;
     } catch (error) {
+      if (session !== spotifySessionSerial) throw error;
       if (error && error.status === 429) {
         const delay = Math.max(1000, Number(error.retryAfterMs || SPOTIFY_PROFILE_RETRY_FALLBACK));
         updateSpotifyTokenMetadata({
@@ -3367,12 +3405,16 @@ async function ensureSpotifyProfile(options = {}) {
   try {
     return await spotifyProfilePromise;
   } finally {
-    spotifyProfilePromise = null;
+    if (session === spotifySessionSerial) spotifyProfilePromise = null;
   }
 }
 
+function spotifyGrantedScopes(token) {
+  return String(token?.scope ?? '').split(/[\s,]+/).filter(Boolean);
+}
+
 function spotifyPlaybackScopesReady(token) {
-  const granted = new Set(String(token && token.scope || '').split(/\s+/).filter(Boolean));
+  const granted = new Set(spotifyGrantedScopes(token));
   return ['streaming', 'user-read-playback-state', 'user-modify-playback-state'].every((scope) => granted.has(scope));
 }
 
@@ -3406,7 +3448,7 @@ function spotifyStatusFromProfile(config, token, profile, baseUrl = '') {
     isSvip: false,
     vipLabel: premium ? 'Premium' : '',
     playbackScopesReady: spotifyPlaybackScopesReady(token),
-    grantedScopes: String(token.scope || '').split(/\s+/).filter(Boolean),
+    ...spotifyPlaylistScopes(token),
     redirectUri: spotifyRedirectUri(baseUrl),
   };
 }
@@ -3456,7 +3498,7 @@ async function spotifyLoginStatus(baseUrl = '') {
     avatar: '',
     product: '',
     playbackScopesReady: spotifyPlaybackScopesReady(token),
-    grantedScopes: String(token.scope || '').split(/\s+/).filter(Boolean),
+    ...spotifyPlaylistScopes(token),
     retryAt,
     retryAfterMs: retryAt > Date.now() ? retryAt - Date.now() : 0,
     message: retryAt > Date.now() ? 'SPOTIFY_PROFILE_RATE_LIMITED' : 'SPOTIFY_PROFILE_LOADING',
@@ -3518,6 +3560,7 @@ function beginSpotifyLogin(baseUrl) {
   console.log(`[SpotifyAuth] started state=${state}`);
   return {
     ok: true,
+    pending: true,
     provider: 'spotify',
     authUrl: `https://accounts.spotify.com/authorize?${params.toString()}`,
     redirectUri,
@@ -3563,6 +3606,7 @@ async function completeSpotifyLogin(query) {
       redirect_uri: pending.redirectUri,
       code_verifier: pending.verifier,
     });
+    const session = spotifySessionSerial;
     spotifyAuthResults.set(state, {
       state,
       complete: false,
@@ -3574,6 +3618,7 @@ async function completeSpotifyLogin(query) {
     console.log(`[SpotifyAuth] token accepted state=${state}; loading profile once`);
     try {
       const profile = await ensureSpotifyProfile({ force: true });
+      assertSpotifySession(session);
       const status = spotifyStatusFromProfile(config, spotifyToken(), profile, pending.redirectUri.replace(/\/api\/spotify\/callback$/, ''));
       spotifyAuthResults.set(state, {
         state,
@@ -3585,6 +3630,7 @@ async function completeSpotifyLogin(query) {
       console.log(`[SpotifyAuth] connected state=${state} user=${profile.id}`);
       return { ok: true, complete: true, status };
     } catch (profileError) {
+      if (session !== spotifySessionSerial) throw profileError;
       if (profileError && profileError.status === 429) {
         spotifyAuthResults.set(state, {
           state,
@@ -3633,6 +3679,7 @@ async function spotifyLoginResult(state, baseUrl = '') {
     return { ok: false, complete: true, error: 'SPOTIFY_LOGIN_TRANSACTION_NOT_FOUND' };
   }
   if (result.complete) return { ...result };
+  if (!result.tokenAccepted) return { ...result, ok: true, pending: true };
   const token = await validSpotifyToken(false);
   const profile = cachedSpotifyProfile(token || {});
   if (token && token.access_token && profile) {
@@ -3654,7 +3701,7 @@ async function spotifyLoginResult(state, baseUrl = '') {
 }
 
 function spotifyArtists(raw) {
-  return (raw || []).map((artist) => ({ id: artist.id || '', name: artist.name || '' })).filter((artist) => artist.name);
+  return (Array.isArray(raw) ? raw : []).filter(Boolean).map((artist) => ({ id: artist.id || '', name: artist.name || '' })).filter((artist) => artist.name);
 }
 
 function spotifyTrackIdFromValue(value) {
@@ -3688,20 +3735,35 @@ function unwrapSpotifyPlaylistItem(entry) {
 
 function spotifyPlaylistPageItems(page) {
   if (!page || typeof page !== 'object') return [];
+  if (Array.isArray(page)) return page;
   if (Array.isArray(page.items)) return page.items;
   if (page.items && Array.isArray(page.items.items)) return page.items.items;
   if (page.tracks && Array.isArray(page.tracks.items)) return page.tracks.items;
   return [];
 }
 
-function spotifyPlaylistPageNext(page) {
-  if (!page || typeof page !== 'object') return '';
-  return String(page.next || page.items && page.items.next || page.tracks && page.tracks.next || '');
+function spotifyPlaylistPageTotal(page) {
+  const total = Number(page?.total ?? page?.items?.total ?? page?.tracks?.total);
+  return Number.isSafeInteger(total) && total >= 0 ? total : null;
 }
 
-function spotifyPlaylistPageTotal(page) {
-  if (!page || typeof page !== 'object') return 0;
-  return Number(page.total || page.items && page.items.total || page.tracks && page.tracks.total || 0);
+function spotifyPlaylistCursor(page, offset, consumed, total) {
+  const rows = spotifyPlaylistPageItems(page);
+  const data = page?.items?.items ? page.items : page?.tracks?.items ? page.tracks : page;
+  if (data?.offset != null && Number(data.offset) !== offset) {
+    throw Object.assign(new Error('SPOTIFY_PLAYLIST_OFFSET_MISMATCH'), { status: 502 });
+  }
+  // Offset counts raw entries, including null, local and non-track items.
+  // If the caller only requested a prefix, the provider's next page would
+  // skip the unconsumed suffix.
+  const end = offset + consumed;
+  if (consumed < rows.length) return { nextOffset: end, hasMore: true };
+  let next = 0;
+  if (data?.next) {
+    try { next = Number(new URL(data.next, 'https://api.spotify.com').searchParams.get('offset')); } catch (_) {}
+  }
+  if (Number.isSafeInteger(next) && next > offset && next >= end) return { nextOffset: next, hasMore: true };
+  return { nextOffset: end, hasMore: consumed > 0 && (end < total || (!!data?.next && !next)) };
 }
 
 function spotifyPlaylistEmbeddedPage(playlist) {
@@ -3726,12 +3788,16 @@ function spotifyPlaylistContextUri(value) {
   return /^[A-Za-z0-9]+$/.test(raw) ? `spotify:playlist:${raw}` : '';
 }
 
-function spotifyPlaylistReadScopesReady(token) {
-  const granted = new Set(String(token && token.scope || '').split(/\s+/).filter(Boolean));
-  // playlist-read-private is sufficient for playlist item reads; the collaborative
-  // scope is additionally required when listing collaborative playlists. Do not
-  // incorrectly report a normal private/owned playlist as requiring both scopes.
-  return granted.has('playlist-read-private') || granted.has('playlist-read-collaborative');
+function spotifyPlaylistScopes(token) {
+  const grantedScopes = spotifyGrantedScopes(token);
+  const optionalScopes = ['playlist-read-collaborative'];
+  // Older sessions can lack scope metadata. Let Spotify decide access in
+  // that case. Collaborative access does not imply private access.
+  const playlistReadScopesReady = token?.scope == null ? null : grantedScopes.includes('playlist-read-private');
+  return {
+    grantedScopes, playlistReadScopesReady, playlistReauthRequired: playlistReadScopesReady === false,
+    requiredScopes: ['playlist-read-private'], optionalScopes,
+  };
 }
 
 function spotifyTrackHasPlaylistMetadata(track) {
@@ -3781,13 +3847,14 @@ async function mapWithConcurrency(items, concurrency, mapper) {
   return output;
 }
 
-async function normalizeSpotifyPlaylistTrack(entry, market) {
+async function normalizeSpotifyPlaylistTrack(entry, market, session) {
+  assertSpotifySession(session);
   const raw = unwrapSpotifyPlaylistItem(entry);
-  const id = spotifyTrackIdFromValue(raw) || spotifyTrackIdFromValue(entry);
-  if (!id || String(raw.type || '').toLowerCase() === 'episode') return null;
+  const id = spotifyTrackIdFromValue(raw);
+  if (!id || entry?.is_local || raw.is_local || raw.type === 'episode' || /^spotify:(local|episode):/.test(raw.uri || '')) return null;
 
   const cached = spotifyTrackCache.get(id);
-  if (cached && cached.name && cached.artist) return { ...cached };
+  if (!spotifyTrackHasPlaylistMetadata(raw) && cached?.name && cached.artist) return { ...cached };
 
   let track = mergeSpotifyTrackPayload(raw, {
     id,
@@ -3796,10 +3863,13 @@ async function normalizeSpotifyPlaylistTrack(entry, market) {
   if (!spotifyTrackHasPlaylistMetadata(track)) {
     try {
       const marketQuery = /^[A-Z]{2}$/.test(String(market || '').toUpperCase()) ? `?market=${encodeURIComponent(String(market).toUpperCase())}` : '';
-      const full = await spotifyApi(`/tracks/${encodeURIComponent(id)}${marketQuery}`, { required: true });
+      const full = await spotifyApi(`/tracks/${encodeURIComponent(id)}${marketQuery}`, { playlistRead: true });
+      assertSpotifySession(session);
       track = mergeSpotifyTrackPayload(track, full);
     } catch (error) {
+      if ([401, 409, 429].includes(error.status)) throw error;
       console.warn('[SpotifyPlaylist] track hydration failed:', id, error && (error.message || error));
+      return null;
     }
   }
 
@@ -3925,84 +3995,48 @@ async function spotifySearch(query, limit = 18, startingOffset = 0) {
 }
 
 function spotifyPlaylistReadError(error, token, meta = {}) {
-  const status = Number(error && error.status || 0) || 500;
-  const scopeString = String(token && token.scope || '').trim();
-  const grantedScopes = scopeString ? scopeString.split(/\s+/).filter(Boolean) : [];
-  const readScopeReady = grantedScopes.includes('playlist-read-private') || grantedScopes.includes('playlist-read-collaborative');
-  const cause = error instanceof Error ? error : new Error(String(error && error.message || error || 'Spotify playlist read failed'));
-  const wrapped = new Error(cause.message || 'Spotify playlist read failed');
-  wrapped.status = status;
-  wrapped.provider = 'spotify';
-  wrapped.code = status === 401 || status === 403 ? 'SPOTIFY_PLAYLIST_READ_SCOPE_REQUIRED' : 'SPOTIFY_PLAYLIST_READ_FAILED';
-  wrapped.reauthRequired = status === 401 || (status === 403 && !readScopeReady);
-  wrapped.requiredScopes = ['playlist-read-private'];
-  wrapped.optionalScopes = ['playlist-read-collaborative'];
-  wrapped.grantedScopes = grantedScopes;
-  wrapped.payload = cause.payload || null;
-  wrapped.diagnostics = {
-    ...(cause.diagnostics && typeof cause.diagnostics === 'object' ? cause.diagnostics : {}),
-    ...(meta && typeof meta === 'object' ? meta : {}),
-    status,
-    readScopeReady,
-    reauthRequired: wrapped.reauthRequired,
-    requiredScopes: wrapped.requiredScopes,
-    optionalScopes: wrapped.optionalScopes,
-    grantedScopes,
-    reason: String(cause && cause.diagnostics && cause.diagnostics.reason || cause && cause.payload && cause.payload.error && cause.payload.error.reason || ''),
-  };
-  return wrapped;
+  const status = Number(error?.status) || 502;
+  const scopes = spotifyPlaylistScopes(token);
+  const reason = String(error?.diagnostics?.reason || '');
+  const missingScope = status === 403 && (scopes.playlistReauthRequired || /insufficient.*scope/i.test(reason + ' ' + error.message));
+  const reauthRequired = status === 401 || missingScope;
+  const code = status === 401 ? 'SPOTIFY_PLAYLIST_AUTH_REQUIRED'
+    : missingScope ? 'SPOTIFY_PLAYLIST_READ_SCOPE_REQUIRED'
+    : status === 403 ? 'SPOTIFY_PLAYLIST_RESTRICTED'
+    : status === 429 ? 'SPOTIFY_RATE_LIMITED'
+    : status === 409 ? 'SPOTIFY_SESSION_CHANGED' : 'SPOTIFY_PLAYLIST_READ_FAILED';
+  return Object.assign(new Error(code), scopes, {
+    provider: 'spotify', code, status, reauthRequired,
+    retryAt: error?.retryAt || 0, retryAfterMs: error?.retryAfterMs || 0,
+    diagnostics: { ...meta, status, reason, reauthRequired, readScopeReady: scopes.playlistReadScopesReady, ...scopes },
+  });
 }
 
 async function spotifyUserPlaylistsPage(limit = 50, offset = 0) {
-  const safeLimit = Math.max(1, Math.min(50, Number(limit) || 50));
-  const safeOffset = Math.max(0, Number(offset) || 0);
-  const token = await validSpotifyToken(true);
-  if (!token || !token.access_token) {
-    const error = new Error('SPOTIFY_PLAYLIST_AUTH_REQUIRED');
-    error.status = 401;
-    error.provider = 'spotify';
-    error.code = 'SPOTIFY_PLAYLIST_AUTH_REQUIRED';
-    error.reauthRequired = true;
-    throw error;
-  }
-  let data;
+  const safeLimit = Math.max(1, Math.min(50, Math.floor(Number(limit)) || 50));
+  const safeOffset = Math.max(0, Math.floor(Number(offset)) || 0);
+  const session = spotifySessionSerial;
   try {
-    data = await spotifyApi(`/me/playlists?limit=${safeLimit}&offset=${safeOffset}`);
-  } catch (cause) {
-    if (Number(cause && cause.status) === 401 || Number(cause && cause.status) === 403) {
-      throw spotifyPlaylistReadError(cause, token, { stage: 'playlist-catalog' });
-    }
-    throw cause;
-  }
-  const profile = cachedSpotifyProfile(token);
-  const playlists = ((data && data.items) || []).map((playlist) => {
-    const id = String(playlist.id || '');
-    const ownerId = String(playlist.owner && playlist.owner.id || '');
+    const data = await spotifyApi(`/me/playlists?limit=${safeLimit}&offset=${safeOffset}`, { playlistRead: true });
+    if (!Array.isArray(data?.items)) throw new Error('SPOTIFY_PLAYLIST_CATALOG_INVALID');
+    // A pending /me request may have completed during this page. Never
+    // require profile availability to show the user's followed playlists.
+    assertSpotifySession(session);
+    const token = spotifyToken();
+    const profile = cachedSpotifyProfile(token);
+    const scopes = spotifyPlaylistScopes(token);
+    const playlists = data.items.filter(playlist => playlist?.id)
+      .map(playlist => spotifyPlaylistSummary(playlist, profile));
+    const total = spotifyPlaylistPageTotal(data) ?? (safeOffset + data.items.length);
+    const cursor = spotifyPlaylistCursor(data, safeOffset, data.items.length, total);
+    for (const summary of playlists) rememberSpotifyPlaylist(summary);
     return {
-      provider: 'spotify',
-      realProvider: 'spotify',
-      source: 'spotify',
-      id,
-      name: playlist.name || '',
-      cover: playlist.images && playlist.images[0] && playlist.images[0].url || '',
-      trackCount: playlist.items && playlist.items.total || playlist.tracks && playlist.tracks.total || 0,
-      playCount: 0,
-      creator: playlist.owner && (playlist.owner.display_name || playlist.owner.id) || '',
-      ownerId,
-      ownedByCurrentUser: !!(profile && profile.id && ownerId && profile.id === ownerId),
-      subscribed: !((profile && profile.id && ownerId && profile.id === ownerId) || false),
-      specialType: 0,
-      collaborative: !!playlist.collaborative,
-      public: playlist.public,
-      spotifyUri: spotifyPlaylistContextUri(playlist) || spotifyPlaylistContextUri(id),
-      contextUri: spotifyPlaylistContextUri(playlist) || spotifyPlaylistContextUri(id),
-      itemsHref: String(playlist.items && playlist.items.href || playlist.tracks && playlist.tracks.href || ''),
-      externalUrl: String(playlist.external_urls && playlist.external_urls.spotify || ''),
+      playlists, total, offset: safeOffset, limit: safeLimit, ...cursor, userId: profile?.id || '',
+      ...scopes, reauthRequired: scopes.playlistReauthRequired,
     };
-  }).filter((playlist) => playlist.id);
-  const total = Number(data && data.total) || playlists.length;
-  const nextOffset = safeOffset + playlists.length;
-  return { playlists, total, offset: safeOffset, limit: safeLimit, nextOffset, hasMore: !!(data && data.next) || nextOffset < total };
+  } catch (error) {
+    throw spotifyPlaylistReadError(error, spotifyToken(), { stage: 'playlist-catalog' });
+  }
 }
 
 async function spotifyUserPlaylists(limit = 50, offset = 0) {
@@ -4010,179 +4044,140 @@ async function spotifyUserPlaylists(limit = 50, offset = 0) {
   return page.playlists;
 }
 
+function spotifyPlaylistSummary(playlist, profile, fallback = {}) {
+  const id = String(playlist?.id || fallback.id || '').trim();
+  const ownerId = String(playlist?.owner?.id || fallback.ownerId || '');
+  const contextUri = spotifyPlaylistContextUri(playlist) || spotifyPlaylistContextUri(id);
+  return {
+    provider: 'spotify', realProvider: 'spotify', source: 'spotify', id,
+    name: playlist?.name || fallback.name || '',
+    cover: playlist?.images?.[0]?.url || fallback.cover || '',
+    trackCount: spotifyPlaylistPageTotal(playlist) ?? fallback.trackCount ?? 0,
+    playCount: 0,
+    creator: playlist?.owner?.display_name || fallback.creator || ownerId,
+    ownerId, ownedByCurrentUser: !!(profile && profile.id && ownerId && profile.id === ownerId),
+    subscribed: !((profile && profile.id && ownerId && profile.id === ownerId)),
+    specialType: 0, collaborative: !!(playlist?.collaborative ?? fallback.collaborative),
+    public: playlist?.public ?? fallback.public,
+    spotifyUri: contextUri, contextUri, canContextPlay: !!contextUri,
+    itemsHref: String(playlist?.items?.href || playlist?.tracks?.href || fallback.itemsHref || ''),
+    externalUrl: String(playlist?.external_urls?.spotify || fallback.externalUrl || ''),
+    snapshotId: String(playlist?.snapshot_id || fallback.snapshotId || ''),
+  };
+}
+
+function rememberSpotifyPlaylist(summary) {
+  spotifyPlaylistSummaries.set(summary.id, summary);
+  if (spotifyPlaylistSummaries.size > 500) spotifyPlaylistSummaries.delete(spotifyPlaylistSummaries.keys().next().value);
+}
+
 async function spotifyPlaylistTracks(id, limit = 100, offset = 0) {
-  const encodedId = encodeURIComponent(String(id || '').trim());
+  id = String(id || '').trim();
+  const encodedId = encodeURIComponent(id);
   if (!encodedId) throw Object.assign(new Error('SPOTIFY_PLAYLIST_ID_REQUIRED'), { status: 400, provider: 'spotify' });
-  const market = String(providerConfig().spotifyMarket || '').trim().toUpperCase();
-  const token = await validSpotifyToken(true);
-  if (!token || !token.access_token) {
-    const error = new Error('SPOTIFY_PLAYLIST_AUTH_REQUIRED');
-    error.status = 401;
-    error.provider = 'spotify';
-    error.code = 'SPOTIFY_PLAYLIST_AUTH_REQUIRED';
-    error.reauthRequired = true;
-    throw error;
-  }
-  const profile = cachedSpotifyProfile(token);
-  const safeLimit = Math.max(1, Math.min(100, Number(limit) || 100));
-  const safeOffset = Math.max(0, Number(offset) || 0);
-  const encodedMarket = /^[A-Z]{2}$/.test(market) ? encodeURIComponent(market) : '';
-  const marketQuery = encodedMarket ? `market=${encodedMarket}` : '';
-  const pageLimit = Math.min(50, safeLimit);
-
-  let playlist;
-  try {
-    const metadataQuery = [marketQuery, 'additional_types=track'].filter(Boolean).join('&');
-    playlist = await spotifyApi(`/playlists/${encodedId}${metadataQuery ? `?${metadataQuery}` : ''}`);
-  } catch (error) {
-    throw spotifyPlaylistReadError(error, token, { playlistId: id, stage: 'playlist-metadata' });
-  }
-
-  const embeddedPage = spotifyPlaylistEmbeddedPage(playlist);
-  const embeddedItems = spotifyPlaylistPageItems(embeddedPage);
-  const declaredTotal = spotifyPlaylistPageTotal(embeddedPage)
-    || Number(playlist && playlist.items && playlist.items.total || playlist && playlist.tracks && playlist.tracks.total || 0);
-  const ownerId = String(playlist && playlist.owner && playlist.owner.id || '');
-  const ownedByCurrentUser = !!(profile && profile.id && ownerId && profile.id === ownerId);
-  const collaborative = !!(playlist && playlist.collaborative);
-
-  let firstPage = null;
+  const safeLimit = Math.max(1, Math.min(100, Math.floor(Number(limit)) || 100));
+  const requestedOffset = Math.max(0, Math.floor(Number(offset)) || 0);
+  const session = spotifySessionSerial;
+  const market = String(spotifyToken().profile?.country || providerConfig().spotifyMarket || '').trim().toUpperCase();
+  const marketQuery = /^[A-Z]{2}$/.test(market) ? `&market=${market}` : '';
+  const cached = spotifyPlaylistSummaries.get(id);
+  let stage = 'playlist-metadata';
+  let metadata = null;
   let itemEndpointError = null;
   let itemSource = 'none';
-
-  async function fetchPlaylistItems(endpoint, source) {
-    try {
-      const result = await spotifyApi(endpoint);
-      firstPage = result;
-      itemSource = spotifyPlaylistPageItems(result).length ? source : `${source}-empty`;
-      return result;
-    } catch (error) {
-      itemEndpointError = error;
-      console.warn('[SpotifyPlaylist] item endpoint failed:', id, error && (error.message || error));
-      return null;
-    }
-  }
-
-  if (safeOffset === 0) {
-    // Preserve the 2.1.7 path: Spotify's playlist metadata can already contain
-    // an `items.href`; use it when it is the current /items endpoint.
-    const itemHref = String(embeddedPage && embeddedPage.href || '').trim();
-    const normalizedHref = itemHref.replace(/^https:\/\/api\.spotify\.com\/v1/i, '');
-    const itemEndpoint = normalizedHref && /\/items(?:\?|$)/i.test(normalizedHref)
-      ? normalizedHref
-      : `/playlists/${encodedId}/items?${[marketQuery, 'additional_types=track', `limit=${pageLimit}`, 'offset=0'].filter(Boolean).join('&')}`;
-    await fetchPlaylistItems(itemEndpoint, 'items-endpoint');
-
-    // 2.1.7 compatibility: for a user's own/collaborative playlist, GET /playlists/{id}
-    // may embed the first items page. Prefer that data only if the dedicated endpoint
-    // returned no rows; this prevents a correct track count from becoming an empty UI.
-    if (!spotifyPlaylistPageItems(firstPage).length && embeddedItems.length) {
-      firstPage = embeddedPage;
-      itemSource = 'playlist-embedded-items';
-      itemEndpointError = null;
-    }
-  } else {
-    await fetchPlaylistItems(`/playlists/${encodedId}/items?${[marketQuery, 'additional_types=track', `limit=${pageLimit}`, `offset=${safeOffset}`].filter(Boolean).join('&')}`, 'items-endpoint-paged');
-  }
-
-  // A second request without market/additional_types covers token/account market
-  // edge cases where the API advertises the items count but returns an empty page.
-  if ((!firstPage || !spotifyPlaylistPageItems(firstPage).length) && declaredTotal > safeOffset) {
-    const retryEndpoint = `/playlists/${encodedId}/items?limit=${pageLimit}&offset=${safeOffset}`;
-    const retryPage = await fetchPlaylistItems(retryEndpoint, 'items-endpoint-retry');
-    if (retryPage && spotifyPlaylistPageItems(retryPage).length) itemEndpointError = null;
-  }
-
+  let nextOffset = requestedOffset;
+  let hasMore = false;
   const entries = [];
-  const seenPages = new Set();
-  let page = firstPage;
-  let responseOffset = safeOffset;
-  while (page && entries.length < safeLimit) {
-    responseOffset = Number(page && page.offset != null ? page.offset : responseOffset) || responseOffset;
-    for (const entry of spotifyPlaylistPageItems(page)) {
-      if (entries.length >= safeLimit) break;
-      const item = unwrapSpotifyPlaylistItem(entry);
-      if (String(item && item.type || '').toLowerCase() === 'episode') continue;
-      entries.push(entry);
+  try {
+    if (requestedOffset === 0 || !cached) {
+      try {
+        metadata = await spotifyApi(`/playlists/${encodedId}`, { playlistRead: true });
+      } catch (error) {
+        // Some followed playlists expose only their catalog summary. Keep
+        // their official context URI without attempting to read denied items.
+        if (error.status !== 403 || !cached) throw error;
+        itemEndpointError = error;
+      }
     }
-    const nextUrl = spotifyPlaylistPageNext(page);
-    if (!nextUrl || entries.length >= safeLimit || seenPages.has(nextUrl)) break;
-    seenPages.add(nextUrl);
-    try {
-      const next = new URL(nextUrl);
-      page = await spotifyApi(next.pathname.replace(/^\/v1/, '') + next.search);
-    } catch (error) {
-      itemEndpointError = itemEndpointError || error;
-      console.warn('[SpotifyPlaylist] pagination failed:', id, error && (error.message || error));
-      break;
+    assertSpotifySession(session);
+    const embedded = spotifyPlaylistEmbeddedPage(metadata);
+    const declaredTotal = spotifyPlaylistPageTotal(metadata) ?? cached?.trackCount ?? 0;
+    let total = declaredTotal;
+    stage = 'playlist-items';
+    while (!itemEndpointError && entries.length < safeLimit) {
+      const pageLimit = Math.min(50, safeLimit - entries.length);
+      const safeOffset = nextOffset;
+      const endpoint = `/playlists/${encodedId}/items?limit=${pageLimit}&offset=${safeOffset}`;
+      let page;
+      itemSource = nextOffset ? 'items-endpoint-paged' : 'items-endpoint';
+      try {
+        page = await spotifyApi(endpoint + marketQuery, { playlistRead: true });
+      } catch (error) {
+        if ([403, 404].includes(error.status)) { itemEndpointError = error; break; }
+        if (error.status !== 400 || !marketQuery) throw error;
+      }
+      if (nextOffset === 0 && !spotifyPlaylistPageItems(page).length && spotifyPlaylistPageItems(embedded).length) {
+        page = embedded;
+        itemSource = 'playlist-embedded-items';
+      } else if (!page || (marketQuery && !spotifyPlaylistPageItems(page).length && total > nextOffset)) {
+        // Some markets reject the filter or return an empty first page.
+        itemSource = 'items-endpoint-retry';
+        try {
+          page = await spotifyApi(endpoint, { playlistRead: true });
+        } catch (error) {
+          if (![403, 404].includes(error.status)) throw error;
+          itemEndpointError = error;
+          break;
+        }
+      }
+      assertSpotifySession(session);
+      const raw = spotifyPlaylistPageItems(page);
+      if (!raw.length && !Array.isArray(page?.items) && !Array.isArray(page?.items?.items) && !Array.isArray(page?.tracks?.items)) {
+        throw new Error('SPOTIFY_PLAYLIST_ITEMS_INVALID');
+      }
+      const consumed = Math.min(raw.length, safeLimit - entries.length);
+      entries.push(...raw.slice(0, consumed));
+      const pageTotal = spotifyPlaylistPageTotal(page);
+      if (pageTotal != null && (pageTotal > 0 || !declaredTotal)) total = pageTotal;
+      total = Math.max(total, safeOffset + consumed);
+      ({ nextOffset, hasMore } = spotifyPlaylistCursor(page, safeOffset, consumed, total));
+      if (!hasMore || !consumed) break;
     }
-  }
 
-  const normalized = await mapWithConcurrency(entries, 4, (entry) => normalizeSpotifyPlaylistTrack(entry, market));
-  const tracks = normalized.filter(Boolean);
-  const pageTotal = spotifyPlaylistPageTotal(page) || declaredTotal;
-  const nextUrl = spotifyPlaylistPageNext(page);
-  const nextOffset = responseOffset + entries.length;
-  const hasMore = !!nextUrl || nextOffset < pageTotal;
-  const missingReadScopes = !spotifyPlaylistReadScopesReady(token);
-
-  let itemAccess = 'available';
-  if (!tracks.length && pageTotal > safeOffset) {
-    itemAccess = itemEndpointError && Number(itemEndpointError.status) === 403 ? 'restricted' : 'unavailable';
-  }
-  let warning = '';
-  if (itemAccess === 'restricted') {
-    warning = missingReadScopes
-      ? 'Spotify cần cấp lại quyền playlist-read-private để đọc bài hát trong playlist này.'
-      : 'Spotify không cho phép ứng dụng đọc các bài của playlist này; playlist chỉ theo dõi có thể chỉ trả về metadata.';
-  } else if (itemAccess === 'unavailable' && pageTotal > safeOffset) {
-    warning = missingReadScopes
+    stage = 'playlist-tracks';
+    const normalized = await mapWithConcurrency(entries, 4, entry => normalizeSpotifyPlaylistTrack(entry, market, session));
+    assertSpotifySession(session);
+    const tracks = normalized.filter(Boolean);
+    const token = spotifyToken();
+    const profile = cachedSpotifyProfile(token);
+    const scopes = spotifyPlaylistScopes(token);
+    const summary = spotifyPlaylistSummary(metadata, profile, cached || {id});
+    summary.trackCount = total;
+    rememberSpotifyPlaylist(summary);
+    const failure = itemEndpointError && spotifyPlaylistReadError(itemEndpointError, token, { stage: 'playlist-items' });
+    const itemAccess = failure?.status === 403 ? 'restricted'
+      : failure || (!hasMore && !entries.length && total > requestedOffset) ? 'unavailable' : 'available';
+    const reauthRequired = failure ? failure.reauthRequired : itemAccess === 'unavailable' && scopes.playlistReauthRequired;
+    if (itemAccess !== 'available') hasMore = false;
+    const warning = reauthRequired
       ? 'Quyền đọc playlist trong phiên Spotify hiện tại chưa đầy đủ. Hãy kết nối lại Spotify rồi mở lại playlist.'
-      : 'Spotify trả về số lượng bài nhưng không trả về nội dung các bài. Hãy thử làm mới playlist.';
+      : itemAccess === 'restricted' ? 'Spotify không cho phép ứng dụng đọc các bài của playlist này; playlist chỉ theo dõi có thể chỉ trả về metadata.'
+      : itemAccess === 'unavailable' ? 'Spotify trả về số lượng bài nhưng không trả về nội dung các bài. Hãy thử làm mới playlist.' : '';
+    return {
+      playlist: { ...summary, itemAccess, requiresReauthorization: reauthRequired },
+      tracks, total, offset: requestedOffset, limit: safeLimit, nextOffset, hasMore,
+      userId: profile?.id || '', warning, reauthRequired, ...scopes,
+      diagnostics: {
+        declaredTotal, receivedItems: entries.length, playableTracks: tracks.length, skippedItems: entries.length - tracks.length,
+        hydratedSparseItems: entries.filter(entry => !spotifyTrackHasPlaylistMetadata(unwrapSpotifyPlaylistItem(entry))).length,
+        itemSource, itemEndpointStatus: failure?.status || 200, itemEndpointError: failure?.code || '',
+        ownedByCurrentUser: summary.ownedByCurrentUser, collaborative: summary.collaborative,
+        missingReadScopes: scopes.playlistReauthRequired, pageOffset: requestedOffset, nextOffset, hasMore,
+      },
+    };
+  } catch (error) {
+    throw spotifyPlaylistReadError(error, spotifyToken(), { playlistId: id, stage });
   }
-
-  return {
-    playlist: {
-      id: playlist && playlist.id || id,
-      name: playlist && playlist.name || '',
-      cover: playlist && playlist.images && playlist.images[0] && playlist.images[0].url || '',
-      trackCount: pageTotal || tracks.length,
-      creator: playlist && playlist.owner && (playlist.owner.display_name || playlist.owner.id) || '',
-      ownerId,
-      ownedByCurrentUser,
-      collaborative,
-      public: playlist && playlist.public,
-      spotifyUri: spotifyPlaylistContextUri(playlist) || spotifyPlaylistContextUri(id),
-      contextUri: spotifyPlaylistContextUri(playlist) || spotifyPlaylistContextUri(id),
-      canContextPlay: !!(spotifyPlaylistContextUri(playlist) || spotifyPlaylistContextUri(id)),
-      itemAccess,
-      requiresReauthorization: missingReadScopes && pageTotal > safeOffset && !tracks.length,
-      externalUrl: String(playlist && playlist.external_urls && playlist.external_urls.spotify || ''),
-    },
-    tracks,
-    total: pageTotal || tracks.length,
-    offset: responseOffset,
-    nextOffset,
-    hasMore,
-    warning,
-    reauthRequired: missingReadScopes && pageTotal > safeOffset && !tracks.length,
-    diagnostics: {
-      declaredTotal,
-      receivedItems: entries.length,
-      playableTracks: tracks.length,
-      skippedItems: Math.max(0, entries.length - tracks.length),
-      hydratedSparseItems: entries.filter((entry) => !spotifyTrackHasPlaylistMetadata(unwrapSpotifyPlaylistItem(entry))).length,
-      itemSource,
-      itemEndpointStatus: itemEndpointError ? Number(itemEndpointError.status || 0) : 200,
-      itemEndpointError: itemEndpointError ? String(itemEndpointError.message || itemEndpointError) : '',
-      ownedByCurrentUser,
-      collaborative,
-      missingReadScopes,
-      pageOffset: responseOffset,
-      nextOffset,
-      hasMore,
-    },
-  };
 }
 
 function spotifyTrackUri(id) {
@@ -5135,6 +5130,7 @@ async function spotifyPlaybackState() {
     durationMs: Number(data.item.duration_ms || 0),
     shuffleState: !!data.shuffle_state,
     repeatState: data.repeat_state || 'off',
+    contextUri: String(data.context?.uri || ''),
     device: data.device || null,
     track: mapSpotifyTrack(data.item),
   };

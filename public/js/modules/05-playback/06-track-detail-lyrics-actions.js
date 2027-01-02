@@ -1239,7 +1239,7 @@ async function toggleLikeSong(song) {
     if (r && (r.error || r.success === false)) throw new Error(r.error || r.message || 'LIKE_FAILED');
     likedSongMap[stateKey] = r && r.liked != null ? !!r.liked : next;
     showToast(next ? 'Đã thêm vào Nhạc Yêu Thích' : 'Đã bỏ khỏi Nhạc Yêu Thích');
-    await refreshUserPlaylists(true).catch(function () {});
+    await refreshUserPlaylists(true, 'app').catch(function () {});
     if (typeof playlistPanelDetailState !== 'undefined' && playlistPanelDetailState.key === 'app:app-liked') {
       var updatedTracks = Array.isArray(playlistPanelDetailState.tracks) ? playlistPanelDetailState.tracks.slice() : [];
       if (next && !updatedTracks.some(function (item) { return songAccountStateKey(item) === stateKey; })) updatedTracks.unshift(cloneSong(song));
@@ -1273,7 +1273,7 @@ function openCollectModal(song) {
   collectTargetSong = song;
   renderCollectModal();
   openGsapModal(document.getElementById('collect-modal'));
-  refreshUserPlaylists(true).then(function () { renderCollectModal(); }).catch(function () { renderCollectModal(); });
+  refreshUserPlaylists(true, 'app').then(function () { renderCollectModal(); }).catch(function () { renderCollectModal(); });
 }
 function openCollectModalForCurrent() { openCollectModal(currentCoverSong()); }
 function collectSearchResult(i) { if (playlist[i]) openCollectModal(playlist[i]); }
@@ -1410,7 +1410,7 @@ async function addCollectTargetToPlaylist(pid, playlistProvider) {
     if (!r || r.error || r.success === false) throw new Error(provider === 'app' && r && r.alreadyExists ? 'Bài hát đã có trong playlist' : collectResultMessage(r));
     showToast(r.alreadyExists ? 'Bài hát đã có trong playlist' : 'Đã thêm vào playlist');
     closeCollectModal();
-    await refreshUserPlaylists(true);
+    await refreshUserPlaylists(true, provider);
     setTimeout(function () {
       verifySongInPlaylist(pid, targetSong, provider).then(function (ok) {
         if (!ok) console.warn(provider + ' collect submitted but verify did not find song yet:', pid, songId);

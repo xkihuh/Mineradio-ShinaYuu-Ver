@@ -189,6 +189,11 @@ async function main() {
       }).catch(() => 'renderer unavailable'));
       throw error;
     }
+    // Reuse the verified Electron runtime and packaged assets. This navigation
+    // uses a different origin and an SDK fixture instead of a Spotify account.
+    await page.goto('about:blank');
+    await page.unrouteAll({behavior:'wait'});
+    await require('./check-spotify-sync.cjs')(page, path.join(app, 'public'));
   } finally {
     await electron?.close();
     fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 300 });

@@ -1174,7 +1174,7 @@
       } catch (_) {}
     }
 
-    var ended = !spotifyDirectState.seeking
+    var ended = !activeSpotifyPlaylist() && !spotifyDirectState.seeking
       && previousPlaying
       && previousDuration > 0
       && previousPosition >= previousDuration - 1600
@@ -1182,8 +1182,11 @@
     var endKey = spotifyDirectState.currentUri + ':' + Math.round(previousDuration);
     if (ended && endKey && spotifyDirectState.endedHandledFor !== endKey) {
       spotifyDirectState.endedHandledFor = endKey;
+      var endedToken = window.trackSwitchToken;
+      var endedIntent = window.activePlaybackSelectionIntentSerial;
       setTimeout(function () {
-        if (!isSpotifyActive()) return;
+        if (!isSpotifyActive() || endedToken !== window.trackSwitchToken ||
+            endedIntent !== window.activePlaybackSelectionIntentSerial) return;
         try { if (typeof window.finalizeListenSession === 'function') window.finalizeListenSession(true); } catch (_) {}
         if (window.playMode === 'single') window.playQueueAt(window.currentIdx, { autoRepeat: true });
         else if (typeof window.nextTrack === 'function') window.nextTrack();
@@ -1831,6 +1834,7 @@
             }
 
             if (!match.matched) {
+              if (receiveSpotifyPlaylistItem(state)) return;
               if (!spotifyDirectState.wrongTrackSince) spotifyDirectState.wrongTrackSince = Date.now();
               console.warn('[SpotifySDK] stale-track state ignored request=' + spotifyDirectState.playRequestId + ' expected=' + spotifyDirectState.requestedUri + ' actual=' + uri);
               return;
@@ -1948,6 +1952,7 @@
       var match = spotifySdkTrackMatch(current, spotifyDirectState.currentUri || spotifyDirectState.requestedUri, currentSong());
       var uri = match.actualUri || current && current.uri || '';
       if (spotifyDirectState.currentUri && uri && spotifyDirectState.currentUri !== uri && !match.matched) {
+        if (receiveSpotifyPlaylistItem(state)) return;
         if (!spotifyDirectState.wrongTrackSince) spotifyDirectState.wrongTrackSince = Date.now();
         if (Date.now() - spotifyDirectState.wrongTrackSince > 2600) {
           triggerSpotifyRuntimeFailureRecovery('wrong-track-stuck', new Error('SPOTIFY_WRONG_TRACK:' + uri), 220);
@@ -3110,95 +3115,186 @@
   } else {
     setTimeout(prewarmSpotifyDirectPlayer, 1200);
   }
-  async function waitForSpotifyContextTrack(timeoutMs) {
-    var started = Date.now();
-    timeoutMs = Math.max(900, Number(timeoutMs) || 4500);
-    while (Date.now() - started < timeoutMs) {
-      var state = await window.apiJson('/api/spotify/player/state?t=' + Date.now()).catch(function () { return null; });
-      if (state && state.track && (state.track.spotifyId || state.track.id)) return state;
-      await spotifyDelay(180);
+  // Followed playlists can be playable by Spotify even when the items API
+  // is restricted. Keep this transport separate from an explicit track queue.
+  var playingPlaylist = null;
+  function activeSpotifyPlaylist() {
+    var owner = playingPlaylist;
+    return owner && isSpotifyActive() && owner.selection === spotifyDirectState.ownershipSerial &&
+      owner.requestId === spotifyDirectState.playRequestId && owner.song === currentSong() &&
+      owner.token === window.trackSwitchToken && spotifyPlaybackIntentActive(owner.options) ? owner : null;
+  }
+
+  function playlistSdkSnapshot(state, uri) {
+    var track = spotifySdkCurrentTrack(state);
+    if (!track || state.paused !== false || !state.context || state.context.uri !== uri) return null;
+    var identity = spotifySdkTrackIdentity(track);
+    if (!spotifyTrackIdFromUri(identity.uri)) return null;
+    return {
+      contextUri: uri, isPlaying: true, progressMs: Number(state.position) || 0,
+      durationMs: Number(state.duration || track.duration_ms) || 0,
+      track: { id: identity.id, spotifyId: identity.id, spotifyUri: identity.uri,
+        name: track.name, artist: spotifySdkArtistText(track), cover: spotifySdkCover(track),
+        album: track.album && track.album.name || '', duration: state.duration || track.duration_ms || 0 }
+    };
+  }
+
+  function receiveSpotifyPlaylistItem(state) {
+    var owner = activeSpotifyPlaylist();
+    if (!owner) return false;
+    var snapshot = playlistSdkSnapshot(state, owner.uri);
+    if (snapshot && snapshot.track.spotifyUri !== spotifyDirectState.currentUri) {
+      try { if (typeof window.finalizeListenSession === 'function') window.finalizeListenSession(true); } catch (_) {}
+      applySpotifyPlaylistItem(owner, snapshot);
+    }
+    // A foreign SDK track must not trigger recovery of the previous item.
+    return true;
+  }
+
+  async function waitForSpotifyContextTrack(owner, current) {
+    var deadline = Date.now() + 6500;
+    var lastProbe = 0;
+    var player = spotifyDirectState.sdkPlayer;
+    while (current() && Date.now() < deadline) {
+      var sdk = await player.getCurrentState().catch(function () { return null; });
+      if (!current()) return null;
+      var snapshot = playlistSdkSnapshot(sdk, owner.uri);
+      if (snapshot) return snapshot;
+      // Some SDK builds omit the context. Accept the Web API result only
+      // for this exact ShinaYuu device and its locally playing track.
+      if (sdk && sdk.paused === false && !(sdk.context && sdk.context.uri) && Date.now() - lastProbe > 1600) {
+        lastProbe = Date.now();
+        var state = await window.apiJson('/api/spotify/player/state?t=' + lastProbe, {timeoutMs:1800}).catch(function () { return null; });
+        var localId = spotifySdkTrackIdentity(spotifySdkCurrentTrack(sdk)).id;
+        if (state && state.isPlaying && state.contextUri === owner.uri && state.device && state.device.id === owner.device &&
+            localId && state.track && localId === (state.track.spotifyId || state.track.id)) return state;
+      }
+      await spotifyDelay(200);
     }
     return null;
   }
 
-  window.playSpotifyPlaylistContext = async function (contextUri, playlistMeta) {
+  window.playSpotifyPlaylistContext = async function (contextUri, playlistMeta, options) {
     contextUri = String(contextUri || '').trim();
-    playlistMeta = playlistMeta || {};
-    if (!/^spotify:playlist:[A-Za-z0-9]+$/i.test(contextUri)) throw new Error('SPOTIFY_PLAYLIST_CONTEXT_REQUIRED');
-    var device = await resolveSpotifyDevice();
-    activateSpotifyAudioFromGesture();
-    if (spotifyDirectState.sdkPlayer) await applySpotifySdkVolume(spotifyDirectState.sdkPlayer);
-    var requestId = 'sy-context-' + Date.now().toString(36);
-    await postJson('/api/spotify/player/play', {
-      deviceId: device.id,
-      contextUri: contextUri,
-      positionMs: 0,
-      requestId: requestId
-    });
-
-    spotifyDirectState.active = true;
-    spotifyDirectState.switchingTrack = false;
-    spotifyDirectState.requestedUri = '';
-    spotifyDirectState.playRequestId = requestId;
-    spotifyDirectState.mode = device.mode;
-    spotifyDirectState.deviceId = device.id;
-    spotifyDirectState.deviceName = device.name || 'ShinaYuu Music';
-    spotifyDirectState.updatedAt = Date.now();
-    spotifyDirectState.clockUpdatedAt = monotonicNowMs();
-    window.activePlaybackTransport = 'spotify';
-    document.body.classList.add('spotify-direct-active');
-
-    var state = await waitForSpotifyContextTrack(4800);
-    if (state && state.track) {
-      var song = typeof window.cloneSong === 'function' ? window.cloneSong(state.track) : Object.assign({}, state.track);
-      song.provider = 'spotify';
-      song.realProvider = 'spotify';
-      song.source = 'spotify';
-      song.type = 'spotify';
-      song.playbackTransport = 'spotify';
-      song.spotifyId = song.spotifyId || song.id || '';
-      song.spotifyUri = song.spotifyUri || (song.spotifyId ? 'spotify:track:' + song.spotifyId : '');
-      song.radioContext = { type: 'spotify-playlist', id: playlistMeta.id || '', name: playlistMeta.name || '', contextUri: contextUri };
-      window.playQueue = [song];
-      window.currentIdx = 0;
-      window.trackSwitchToken++;
-      song.__shinayuuTrackToken = Number(window.trackSwitchToken || 0);
-      spotifyDirectState.currentUri = song.spotifyUri || '';
-      spotifyDirectState.currentTrackId = song.spotifyId || '';
-      spotifyDirectState.positionMs = Number(state.progressMs || 0);
-      spotifyDirectState.durationMs = Number(state.durationMs || song.duration || 0);
-      spotifyDirectState.isPlaying = state.isPlaying !== false;
-      spotifyDirectState.clockUpdatedAt = monotonicNowMs();
-      var title = document.getElementById('thumb-title');
-      var artist = document.getElementById('thumb-artist');
-      if (title) title.textContent = song.name || playlistMeta.name || '';
-      if (artist) artist.textContent = song.artist || 'Spotify';
-      try { if (typeof window.updateControlTrackInfo === 'function') window.updateControlTrackInfo(song, { force: true, token: song.__shinayuuTrackToken }); } catch (_) {}
-      var contextCover = song.cover && typeof window.coverUrlWithSize === 'function' ? window.coverUrlWithSize(song.cover, 400) : String(song.cover || '');
-      var contextVisibleCover = contextCover && typeof window.coverProxySrc === 'function' ? window.coverProxySrc(contextCover) : contextCover;
-      var contextThumbCover = document.getElementById('thumb-cover');
-      if (contextThumbCover) {
-        if (contextVisibleCover) contextThumbCover.src = contextVisibleCover;
-        else contextThumbCover.removeAttribute('src');
-      }
-      try { if (typeof window.setControlCoverSrc === 'function') window.setControlCoverSrc(contextVisibleCover || ''); } catch (_) {}
-      try { if (typeof window.setAlbumBackground === 'function') window.setAlbumBackground(contextVisibleCover || ''); } catch (_) {}
-      try { if (typeof window.resetLyricsForTrackSwitch === 'function') window.resetLyricsForTrackSwitch(song, song.__shinayuuTrackToken); } catch (_) {}
-      try { document.dispatchEvent(new CustomEvent('shinayuu-track-change', { detail: { song: song, index: 0, token: song.__shinayuuTrackToken, provider: 'spotify' } })); } catch (_) {}
-      try {
-        if (typeof window.schedulePlaybackPanelRefresh === 'function') window.schedulePlaybackPanelRefresh('spotify-playlist-context', { scrollCurrent: false, rebuildShelf: false, delay: 170 });
-        else if (typeof window.safeRenderQueuePanel === 'function') window.safeRenderQueuePanel('spotify-playlist-context', { animate: false, scrollCurrent: false });
-      } catch (_) {}
-      try { if (typeof window.forcePlaybackControlsInteractive === 'function') window.forcePlaybackControlsInteractive(); } catch (_) {}
-      try {
-        var synced = syncSpotifySdkSongMetadata(state.track, { duration: state.durationMs, position: state.progressMs, paused: state.isPlaying === false }, 'playlist-context');
-        if (synced && synced.identity && synced.identity.id) scheduleSpotifyLyricsRefresh(song, synced.identity.id, true);
-        else if (typeof window.fetchLyric === 'function') window.fetchLyric(song, window.trackSwitchToken, 0, { forceNetwork: true });
-      } catch (_) {}
+    if (!/^spotify:playlist:[A-Za-z0-9]+$/.test(contextUri)) throw new Error('SPOTIFY_PLAYLIST_CONTEXT_REQUIRED');
+    var owner = { uri: contextUri, playlist: playlistMeta || {}, options: options || {},
+      token: window.trackSwitchToken, requestId: 'sy-context-' + Date.now().toString(36) };
+    function current() {
+      return owner.token === window.trackSwitchToken && spotifyPlaybackIntentActive(owner.options);
     }
-    startSpotifyPolling();
-    startSpotifyUiClock();
-    return { ok: true, state: state, contextUri: contextUri };
+    try {
+      activateSpotifyAudioFromGesture();
+      var device = await resolveSpotifyDevice();
+      if (!current()) return {ok:false};
+      owner.device = device.id;
+      if (spotifyDirectState.sdkPlayer) await applySpotifySdkVolume(spotifyDirectState.sdkPlayer);
+      if (!current()) return {ok:false};
+      await postJson('/api/spotify/player/play', {
+        deviceId: device.id, contextUri: contextUri, positionMs: 0, requestId: owner.requestId
+      });
+      var state = await waitForSpotifyContextTrack(owner, current);
+      if (!current()) return {ok:false};
+      if (!state) throw new Error('SPOTIFY_SDK_PLAYBACK_NOT_CONFIRMED');
+
+      if (window.audio && !window.audio.paused) window.audio.pause();
+      stopSpotifyPolling();
+      clearSpotifyRuntimeFailureRecovery();
+      owner.selection = ++spotifyDirectState.ownershipSerial;
+      playingPlaylist = owner;
+      spotifyDirectState.active = true;
+      spotifyDirectState.switchingTrack = false;
+      spotifyDirectState.playRequestId = owner.requestId;
+      spotifyDirectState.mode = device.mode;
+      spotifyDirectState.deviceId = device.id;
+      spotifyDirectState.deviceName = device.name || 'ShinaYuu Music';
+      spotifyDirectState.updatedAt = Date.now();
+      window.activePlaybackTransport = 'spotify';
+      document.body.classList.add('spotify-direct-active');
+      applySpotifyPlaylistItem(owner, state);
+      startSpotifyPolling();
+      return { ok: true, state: state, contextUri: contextUri };
+    } catch (error) {
+      if (!current()) return {ok:false};
+      error.spotifyPlaylistMessage = Number(error.status) === 403
+        ? localized('Spotify không cho phép phát playlist này trên tài khoản hiện tại.', 'Spotify does not allow this account to play this playlist.')
+        : playerErrorMessage(error);
+      throw error;
+    }
+  };
+
+  function applySpotifyPlaylistItem(owner, state) {
+    var playlistMeta = owner.playlist;
+    var contextUri = owner.uri;
+    var song = typeof window.cloneSong === 'function' ? window.cloneSong(state.track) : Object.assign({}, state.track);
+    song.provider = 'spotify';
+    song.realProvider = 'spotify';
+    song.source = 'spotify';
+    song.type = 'spotify';
+    song.playbackTransport = 'spotify';
+    song.spotifyId = song.spotifyId || song.id || '';
+    song.spotifyUri = song.spotifyUri || (song.spotifyId ? 'spotify:track:' + song.spotifyId : '');
+    song.radioContext = { type: 'spotify-playlist', id: playlistMeta.id || '', name: playlistMeta.name || '', contextUri: contextUri };
+    if (typeof window.cancelPlaylistQueueHydration === 'function') window.cancelPlaylistQueueHydration('spotify-context');
+    window.playQueue = [song];
+    window.currentIdx = 0;
+    window.trackSwitchToken++;
+    song.__shinayuuTrackToken = Number(window.trackSwitchToken || 0);
+    spotifyDirectState.currentUri = song.spotifyUri || '';
+    spotifyDirectState.currentTrackId = song.spotifyId || '';
+    spotifyDirectState.positionMs = Number(state.progressMs || 0);
+    spotifyDirectState.durationMs = Number(state.durationMs || song.duration || 0);
+    spotifyDirectState.endedHandledFor = '';
+    spotifyDirectState.wrongTrackSince = 0;
+    spotifyDirectState.requestedUri = '';
+    spotifyDirectState.seeking = false;
+    spotifyDirectState.isPlaying = state.isPlaying !== false;
+    window.playing = spotifyDirectState.isPlaying;
+    if (typeof window.setPlayIcon === 'function') window.setPlayIcon(window.playing);
+    setSpotifyExpectedPlaying(window.playing, 'playlist-context');
+    spotifyDirectState.clockUpdatedAt = monotonicNowMs();
+    var title = document.getElementById('thumb-title');
+    var artist = document.getElementById('thumb-artist');
+    if (title) title.textContent = song.name || playlistMeta.name || '';
+    if (artist) artist.textContent = song.artist || 'Spotify';
+    try { if (typeof window.updateControlTrackInfo === 'function') window.updateControlTrackInfo(song, { force: true, token: song.__shinayuuTrackToken }); } catch (_) {}
+    var contextCover = song.cover && typeof window.coverUrlWithSize === 'function' ? window.coverUrlWithSize(song.cover, 400) : String(song.cover || '');
+    var contextVisibleCover = contextCover && typeof window.coverProxySrc === 'function' ? window.coverProxySrc(contextCover) : contextCover;
+    var contextThumbCover = document.getElementById('thumb-cover');
+    if (contextThumbCover) {
+      if (contextVisibleCover) contextThumbCover.src = contextVisibleCover;
+      else contextThumbCover.removeAttribute('src');
+    }
+    try { if (typeof window.setControlCoverSrc === 'function') window.setControlCoverSrc(contextVisibleCover || ''); } catch (_) {}
+    try { if (typeof window.setAlbumBackground === 'function') window.setAlbumBackground(contextVisibleCover || ''); } catch (_) {}
+    try { if (typeof window.resetLyricsForTrackSwitch === 'function') window.resetLyricsForTrackSwitch(song, song.__shinayuuTrackToken); } catch (_) {}
+    try { document.dispatchEvent(new CustomEvent('shinayuu-track-change', { detail: { song: song, index: 0, token: song.__shinayuuTrackToken, provider: 'spotify' } })); } catch (_) {}
+    try {
+      if (typeof window.schedulePlaybackPanelRefresh === 'function') window.schedulePlaybackPanelRefresh('spotify-playlist-context', { scrollCurrent: false, rebuildShelf: false, delay: 170 });
+      else if (typeof window.safeRenderQueuePanel === 'function') window.safeRenderQueuePanel('spotify-playlist-context', { animate: false, scrollCurrent: false });
+    } catch (_) {}
+    try { if (typeof window.forcePlaybackControlsInteractive === 'function') window.forcePlaybackControlsInteractive(); } catch (_) {}
+    try {
+      var synced = syncSpotifySdkSongMetadata(state.track, { duration: state.durationMs, position: state.progressMs, paused: state.isPlaying === false }, 'playlist-context');
+      if (synced && synced.identity && synced.identity.id) scheduleSpotifyLyricsRefresh(song, synced.identity.id, true);
+      else if (typeof window.fetchLyric === 'function') window.fetchLyric(song, window.trackSwitchToken, 0, { forceNetwork: true });
+    } catch (_) {}
+    owner.song = song;
+    owner.token = window.trackSwitchToken;
+  }
+
+  window.skipSpotifyPlaylistContext = function (direction) {
+    var owner = activeSpotifyPlaylist();
+    if (!owner) return false;
+    var player = spotifyDirectState.sdkPlayer;
+    var method = direction === 'next' ? 'nextTrack' : 'previousTrack';
+    Promise.resolve().then(function () {
+      if (activeSpotifyPlaylist() === owner) return player[method]();
+    }).catch(function () {
+      if (activeSpotifyPlaylist() === owner && typeof window.showToast === 'function') {
+        window.showToast(localized('Spotify không cho phép chuyển bài lúc này.', 'Spotify cannot skip this track right now.'));
+      }
+    });
+    return true;
   };
 
   window.prewarmSpotifyDirectPlayer = prewarmSpotifyDirectPlayer;

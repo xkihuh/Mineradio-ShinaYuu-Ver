@@ -845,12 +845,18 @@ function reorderQueueForShufflePlaybackOrder(startIdx, opts) {
   return currentIdx;
 }
 function nextTrack(userInitiated) {
+  if (typeof window.skipSpotifyPlaylistContext === 'function' && window.skipSpotifyPlaylistContext('next')) return;
   if (!playQueue.length) return;
   playToggleBusy = false;
   forcePlaybackControlsInteractive();
   if (currentIdx >= playQueue.length - 1 && queueHydrationState && queueHydrationState.queueRef === playQueue && (queueHydrationState.active || queueHydrationState.loading) && !queueHydrationState.error) {
     var previousTail = currentIdx;
+    var tailQueue = playQueue;
+    var tailState = queueHydrationState;
+    var tailIntent = window.activePlaybackSelectionIntentSerial;
     Promise.resolve(hydratePlaylistQueueNextPage('queue-tail')).then(function () {
+      if (tailQueue !== playQueue || tailState !== queueHydrationState || previousTail !== currentIdx ||
+          tailIntent !== window.activePlaybackSelectionIntentSerial) return;
       if (playQueue.length <= previousTail + 1 && queueHydrationState && queueHydrationState.error) {
         showToast('后续歌曲载入失败，当前歌曲保持不变');
         return false;
@@ -869,6 +875,7 @@ function nextTrack(userInitiated) {
   Promise.resolve(playQueueAt(currentIdx, opts)).finally(forcePlaybackControlsInteractive);
 }
 function prevTrack(userInitiated) {
+  if (typeof window.skipSpotifyPlaylistContext === 'function' && window.skipSpotifyPlaylistContext('previous')) return;
   if (!playQueue.length) return;
   playToggleBusy = false;
   forcePlaybackControlsInteractive();

@@ -203,7 +203,7 @@ async function deleteCurrentAppPlaylist() {
     if (!r || r.error || r.success === false) throw new Error(r && (r.message || r.error) || 'APP_PLAYLIST_DELETE_FAILED');
     cancelPlaylistPanelDetailRequest();
     playlistPanelDetailState = { key: '', loading: false, loadingMore: false, playlist: null, tracks: [], token: playlistPanelDetailState.token + 1, total: 0, nextOffset: 0, hasMore: false, scrollTop: 0, controller: null, warmTimer: 0, renderLimit: PLAYLIST_DETAIL_INITIAL_RENDER, error: '', message: '', selectMode: false, selectedKeys: Object.create(null) };
-    await refreshUserPlaylists(true);
+    await refreshUserPlaylists(true, 'app');
     renderPlaylistPanelDetailState();
     showToast('Đã xóa playlist khỏi ShinaYuu Music');
     return true;
@@ -224,7 +224,7 @@ async function deleteCurrentAppPlaylistCard(pid, name) {
       cancelPlaylistPanelDetailRequest();
       playlistPanelDetailState = { key: '', loading: false, loadingMore: false, playlist: null, tracks: [], token: playlistPanelDetailState.token + 1, total: 0, nextOffset: 0, hasMore: false, scrollTop: 0, controller: null, warmTimer: 0, renderLimit: PLAYLIST_DETAIL_INITIAL_RENDER, error: '', message: '', selectMode: false, selectedKeys: Object.create(null), reauthRequired: false };
     }
-    await refreshUserPlaylists(true);
+    await refreshUserPlaylists(true, 'app');
     renderPlaylistPanelDetailState();
     showToast('Đã xóa playlist khỏi ShinaYuu Music');
     return true;
@@ -269,7 +269,7 @@ async function deleteSelectedAppPlaylistTracks() {
     st.selectMode = false;
     playlistDetailClearSelection();
     if (st.playlist) st.playlist.trackCount = st.total;
-    await refreshUserPlaylists(true);
+    await refreshUserPlaylists(true, 'app');
     st.playlist = userPlaylists.find(function (pl) { return playlistPanelKey(normalizePlaylistProvider(pl.provider), pl.id) === st.key; }) || st.playlist;
     renderPlaylistPanelDetailState();
     showToast((Number(r.removed) || keys.length) + ' bài đã được xóa');
@@ -472,7 +472,13 @@ function cancelPlaylistPanelDetailRequest() {
   }
   playlistPanelDetailState.controller = null;
 }
-function appendPlaylistPanelDetailTracks(target, incoming) {
+function appendPlaylistPanelDetailTracks(target, incoming, provider) {
+  // Spotify permits repeated tracks. The cursor, not a track ID, identifies
+  // an occurrence in the playlist.
+  if (provider === 'spotify') {
+    Array.prototype.push.apply(target, incoming);
+    return incoming.length;
+  }
   var seen = Object.create(null);
   (target || []).forEach(function (song, index) { seen[queuePanelItemKey(song, 'old:' + index)] = true; });
   var added = 0;
@@ -494,7 +500,7 @@ function bindPlaylistPanelDetailScroller() {
 }
 async function loadMorePlaylistPanelDetailTracks(reason) {
   var st = playlistPanelDetailState;
-  if (!st.key || st.loadingMore || (reason !== 'initial' && !st.hasMore)) return false;
+  if (!st.key || st.controller || st.loadingMore || (reason !== 'initial' && !st.hasMore)) return false;
   var parts = st.key.split(':');
   var provider = normalizePlaylistProvider(parts[0]);
   var pid = parts.slice(1).join(':');
@@ -506,8 +512,10 @@ async function loadMorePlaylistPanelDetailTracks(reason) {
   st.loadingMore = reason !== 'initial';
   if (st.loadingMore) renderPlaylistPanelDetailRows();
   try {
-    var r = await apiJson(playlistTracksEndpoint(provider, pid, { limit: PLAYLIST_DETAIL_BATCH_SIZE, offset: offset }), controller ? { signal: controller.signal } : { timeoutMs: 12000 });
-    if (playlistPanelDetailState.token !== token || playlistPanelDetailState.key !== st.key) return false;
+    var r = await fetchPlaylistTrackPage({provider:provider, id:pid}, offset, PLAYLIST_DETAIL_BATCH_SIZE,
+      function () { return playlistPanelDetailState === st && st.key && st.token === token; },
+      controller ? { signal: controller.signal } : { timeoutMs: 12000 }, true);
+    if (!r || playlistPanelDetailState !== st || st.token !== token || !st.key) return false;
     var rawTracks = r && r.tracks || [];
     if (r && r.error && !rawTracks.length) {
       var structured = new Error(r.message || r.error);
@@ -516,9 +524,11 @@ async function loadMorePlaylistPanelDetailTracks(reason) {
       throw structured;
     }
     var mapped = rawTracks.map(cloneSong);
-    var added = appendPlaylistPanelDetailTracks(st.tracks, mapped);
+    var added = appendPlaylistPanelDetailTracks(st.tracks, mapped, provider);
     var responseTotal = Number(r && (r.total || (r.playlist && r.playlist.trackCount))) || 0;
-    st.total = Math.max(st.total || 0, responseTotal, st.tracks.length);
+    st.total = provider === 'spotify' && r.total != null
+      ? Math.max(Number(r.total) || 0, st.tracks.length)
+      : Math.max(st.total || 0, responseTotal, st.tracks.length);
     st.nextOffset = Math.max(offset + rawTracks.length, Number(r && r.nextOffset) || 0);
     st.hasMore = !!(r && r.hasMore);
     if (!rawTracks.length || (!added && st.nextOffset <= offset)) st.hasMore = false;
@@ -528,8 +538,11 @@ async function loadMorePlaylistPanelDetailTracks(reason) {
     st.message = (r && (r.message || r.warning)) || '';
     st.reauthRequired = !!(r && r.reauthRequired) || !!(r && r.playlist && r.playlist.requiresReauthorization);
     if (r && r.playlist) st.playlist = Object.assign({}, st.playlist || {}, r.playlist);
+    if (!mapped.length && r && r.playlist && r.playlist.itemAccess === 'unavailable') {
+      st.message = 'Spotify chưa trả về nội dung playlist. Hãy thử làm mới danh sách.';
+    }
     if (!mapped.length && r && r.playlist && r.playlist.itemAccess === 'restricted') {
-      st.message = r.warning || 'Spotify không cho phép đọc các bài của playlist mà bạn chỉ theo dõi; chỉ playlist bạn sở hữu hoặc cộng tác mới có thể hiển thị bài hát.';
+      st.message = 'Spotify giới hạn xem danh sách bài. Bạn có thể thử phát playlist qua Spotify trong ứng dụng.';
       st.hasMore = false;
     }
     if (reason === 'initial') {
@@ -546,7 +559,7 @@ async function loadMorePlaylistPanelDetailTracks(reason) {
     }
     return added > 0;
   } catch (e) {
-    if (playlistPanelDetailState.token !== token || (e && e.name === 'AbortError')) return false;
+    if (playlistPanelDetailState !== st || st.token !== token || !st.key || st.controller !== controller) return false;
     console.warn('[PlaylistPanelDetailPage]', pid, reason, e);
     st.loading = false;
     st.loadingMore = false;
@@ -555,9 +568,11 @@ async function loadMorePlaylistPanelDetailTracks(reason) {
     var isSpotifyAuth = provider === 'spotify' && (errorData.reauthRequired === true || Number(e && e.status) === 401 || Number(e && e.status) === 403);
     st.reauthRequired = isSpotifyAuth && (errorData.reauthRequired !== false);
     st.error = 'PLAYLIST_DETAIL_PAGE_FAILED';
-    st.message = st.reauthRequired
+    st.message = Number(e && e.status) === 429
+      ? 'Spotify đang giới hạn yêu cầu. Vui lòng thử lại sau.'
+      : st.reauthRequired
       ? 'Spotify cần cấp lại quyền đọc playlist. Hãy đăng nhập lại Spotify rồi mở lại playlist này.'
-      : (st.tracks.length ? 'Tải các bài tiếp theo thất bại; tiếp tục cuộn để thử lại' : 'Tải chi tiết playlist thất bại. Hãy thử lại sau.');
+      : (st.tracks.length ? 'Không tải được các bài tiếp theo. Mở lại playlist để tiếp tục.' : 'Tải chi tiết playlist thất bại. Hãy thử lại sau.');
     if (reason === 'initial') renderPlaylistPanelDetailState();
     else renderPlaylistPanelDetailRows();
     return false;
@@ -593,10 +608,16 @@ async function openPlaylistPanelDetail(provider, pid, title) {
 function playPlaylistPanelDetail() {
   var st = playlistPanelDetailState;
   if (!st || !st.key) return;
+  if (st.reauthRequired) return showLoginModal({provider: 'spotify'});
+  if (st.tracks && st.tracks.length && st.key.indexOf('spotify:') === 0) {
+    return playPlaylistPanelDetailTrack(0, true);
+  }
   var parts = st.key.split(':');
   var provider = normalizePlaylistProvider(parts[0]);
   var pid = parts.slice(1).join(':');
-  loadPlaylistIntoQueueById(playlistPanelProviderId(provider, pid), true, st.playlist && st.playlist.name || '');
+  return loadPlaylistIntoQueueById(playlistPanelProviderId(provider, pid), true, st.playlist && st.playlist.name || '', {
+    playlist: st.playlist
+  });
 }
 async function togglePlaylistPanelCollection(collected) {
   var state = playlistPanelDetailState;
@@ -635,19 +656,24 @@ async function togglePlaylistPanelCollection(collected) {
       : 'Không thể thay đổi trạng thái yêu thích của playlist');
   }
 }
-function playPlaylistPanelDetailTrack(index) {
+function playPlaylistPanelDetailTrack(index, playAll) {
   var tracks = playlistPanelDetailState.tracks || [];
   if (!tracks[index]) return;
+  if (!playAll && tracks[index].playable === false && playlistPanelDetailState.key.indexOf('spotify:') === 0) {
+    showToast('Spotify không thể phát bài này trên tài khoản hiện tại.');
+    return false;
+  }
   var parts = playlistPanelDetailState.key.split(':');
   var provider = normalizePlaylistProvider(parts[0]);
   var pid = parts.slice(1).join(':');
-  loadPlaylistIntoQueueById(playlistPanelProviderId(provider, pid), true, playlistPanelDetailState.playlist && playlistPanelDetailState.playlist.name || '', {
+  return loadPlaylistIntoQueueById(playlistPanelProviderId(provider, pid), true, playlistPanelDetailState.playlist && playlistPanelDetailState.playlist.name || '', {
+    playlist: playlistPanelDetailState.playlist,
     seedTracks: tracks,
     startIndex: index,
     total: playlistPanelDetailState.total,
     nextOffset: playlistPanelDetailState.nextOffset,
     hasMore: playlistPanelDetailState.hasMore,
-    preserveHomeState: true
+    preserveHomeState: !playAll
   });
 }
 function openPlaylistPanelDetailArtist(index) {
@@ -758,7 +784,14 @@ function playlistCatalogFooterHtml() {
       '<button class="fx-mini-btn ghost" type="button" data-pl-spotify-catalog-reauth="1">Kết nối lại Spotify</button>' +
       '</div>';
   }
-  if (!totals.pending && !state.error) return authNotice;
+  if (!authNotice && spotifyState.error) {
+    var quota = Number(spotifyState.authStatus) === 429 || spotifyState.retryAt > Date.now() || spotifyState.retryAfterMs > 0;
+    var hint = quota ? 'Spotify đang giới hạn yêu cầu. Vui lòng thử lại sau.' :
+      (Number(spotifyState.authStatus) === 403 ? 'Spotify từ chối quyền truy cập playlist của tài khoản này.' : 'Không đồng bộ được playlist Spotify.');
+    authNotice = '<div class="playlist-catalog-auth-needed"><div><strong>Spotify</strong><span>' +
+      escHtml(localizeUiMessage(hint)) + '</span></div><button class="fx-mini-btn ghost" type="button" data-pl-spotify-retry="1">Thử lại</button></div>';
+  }
+  if (!totals.pending && (!state.error || authNotice)) return authNotice;
   var label = state.error
     ? ('Một số playlist tải thất bại · Đã hiển thị ' + userPlaylists.length + ' playlist')
     : ('Đang tải playlist trong nền · ' + totals.loaded + (totals.total ? '/' + totals.total : ''));
@@ -904,7 +937,13 @@ document.getElementById('pl-list').addEventListener('click', function (e) {
   var deletePlaylist = e.target && e.target.closest ? e.target.closest('[data-pl-detail-delete-playlist]') : null;
   if (deletePlaylist) { e.preventDefault(); e.stopPropagation(); deleteCurrentAppPlaylist(); return; }
 
-  var spotifyReauth = e.target && e.target.closest ? e.target.closest('[data-pl-spotify-reauth]') : null;
+  var spotifyRetry = e.target.closest && e.target.closest('[data-pl-spotify-retry]');
+  if (spotifyRetry) {
+    e.preventDefault(); e.stopPropagation();
+    refreshUserPlaylists(true, 'spotify');
+    return;
+  }
+  var spotifyReauth = e.target && e.target.closest ? e.target.closest('[data-pl-spotify-reauth],[data-pl-spotify-catalog-reauth]') : null;
   if (spotifyReauth) {
     e.preventDefault(); e.stopPropagation();
     if (typeof showLoginModal === 'function') showLoginModal({ provider: 'spotify' });

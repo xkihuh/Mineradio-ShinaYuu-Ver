@@ -55,25 +55,37 @@ function youtubeLoginStatusText(info) {
   return localizeUiMessage('Có thể tìm kiếm công khai; đăng nhập để đồng bộ playlist');
 }
 
-async function refreshYouTubeLoginStatus() {
+var loginStatusRequests = { youtube: 0, spotify: 0 };
+function clearProviderLogin(provider) {
+  loginStatusRequests[provider]++;
+  if (provider === 'spotify') {
+    spotifyLoginStatus = normalizeSpotifyLoginStatus(null);
+    spotifyLoginWasLoggedIn = false;
+  } else {
+    youtubeLoginStatus = normalizeYouTubeLoginStatus(null);
+    loginStatus = Object.assign({}, youtubeLoginStatus);
+    youtubeLoginWasLoggedIn = false;
+  }
+  resetAccountPlaylists(provider);
+}
+async function refreshYouTubeLoginStatus(options) {
+  var request = ++loginStatusRequests.youtube;
   try {
-    var previous = !!(youtubeLoginStatus && youtubeLoginStatus.loggedIn);
-    var info = await apiJson('/api/youtube-music/status?t=' + Date.now());
+    var previous = youtubeLoginStatus;
+    var info = await apiJson('/api/youtube-music/status?t=' + Date.now(), { cache: 'no-store', timeoutMs: 15000 });
+    if (request !== loginStatusRequests.youtube) return youtubeLoginStatus;
     youtubeLoginStatus = normalizeYouTubeLoginStatus(info);
     loginStatus = Object.assign({}, youtubeLoginStatus);
-    if (!youtubeLoginStatus.loggedIn) {
-      youtubePlaylists = [];
-      userPlaylists = userPlaylists.filter(function (playlistItem) { return playlistItem && playlistItem.provider !== 'youtube'; });
-      if (previous) showToast(localizeUiMessage('YouTube Music đã đăng xuất'));
-    }
+    syncAccountPlaylists('youtube', previous, youtubeLoginStatus, options);
+    if (!youtubeLoginStatus.loggedIn && previous.loggedIn) showToast(localizeUiMessage('YouTube Music đã đăng xuất'));
     youtubeLoginWasLoggedIn = !!youtubeLoginStatus.loggedIn;
     if (!hasPlatformLogin(activeAccountProvider)) activeAccountProvider = firstLoggedProvider();
     renderUserBtn();
     return youtubeLoginStatus;
   } catch (error) {
+    if (request !== loginStatusRequests.youtube) return youtubeLoginStatus;
     console.warn('YouTube login status failed:', error);
-    youtubeLoginStatus = normalizeYouTubeLoginStatus(null);
-    loginStatus = Object.assign({}, youtubeLoginStatus);
+    if (Number(error.status) === 401) clearProviderLogin('youtube');
     renderUserBtn();
     return youtubeLoginStatus;
   }
@@ -138,17 +150,16 @@ function normalizeSpotifyLoginStatus(info) {
   });
 }
 
-async function refreshSpotifyLoginStatus() {
+async function refreshSpotifyLoginStatus(options) {
+  var request = ++loginStatusRequests.spotify;
   try {
-    var previous = !!(spotifyLoginStatus && spotifyLoginStatus.loggedIn);
-    var info = await apiJson('/api/spotify/status?t=' + Date.now());
+    var previous = spotifyLoginStatus;
+    var info = await apiJson('/api/spotify/status?t=' + Date.now(), { cache: 'no-store', timeoutMs: 15000 });
+    if (request !== loginStatusRequests.spotify) return spotifyLoginStatus;
     if (info && info.redirectUri && typeof SPOTIFY_REDIRECT_URI !== 'undefined') SPOTIFY_REDIRECT_URI = info.redirectUri;
     spotifyLoginStatus = normalizeSpotifyLoginStatus(info);
-    if (!spotifyLoginStatus.loggedIn) {
-      spotifyPlaylists = [];
-      userPlaylists = userPlaylists.filter(function (playlistItem) { return playlistItem && playlistItem.provider !== 'spotify'; });
-      if (previous) showToast(localizeUiMessage('Spotify đã đăng xuất'));
-    }
+    syncAccountPlaylists('spotify', previous, spotifyLoginStatus, options);
+    if (!spotifyLoginStatus.loggedIn && previous.loggedIn) showToast(localizeUiMessage('Spotify đã đăng xuất'));
     spotifyLoginWasLoggedIn = !!spotifyLoginStatus.loggedIn;
     if (spotifyLoginStatus.loggedIn) {
       try {
@@ -164,8 +175,11 @@ async function refreshSpotifyLoginStatus() {
     renderUserBtn();
     return spotifyLoginStatus;
   } catch (error) {
+    if (request !== loginStatusRequests.spotify) return spotifyLoginStatus;
     console.warn('Spotify login status failed:', error);
-    spotifyLoginStatus = normalizeSpotifyLoginStatus(null);
+    // A temporary network failure does not sign out a connected account.
+    if (Number(error.status) === 401) clearProviderLogin('spotify');
+    if ((options && options.reloadPlaylists) || Number(error.status) === 401) playlistStatusError('spotify', error);
     renderUserBtn();
     return spotifyLoginStatus;
   }

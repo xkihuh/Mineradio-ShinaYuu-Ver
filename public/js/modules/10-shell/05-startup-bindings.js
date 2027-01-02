@@ -71,6 +71,8 @@ function runDeferredStartupBootstrap(reason) {
   setTimeout(function () {
     loginStatusChecked = true;
     loginStatus = { provider: 'youtube', loggedIn: false, disabled: true };
+    // Each connected provider starts its own catalog as soon as its status arrives.
+    refreshUserPlaylists(false, 'app');
     var startupLoginStatusPromise = Promise.all([
       refreshYouTubeLoginStatus({ reason: 'startup' }),
       refreshSpotifyLoginStatus()
@@ -80,7 +82,6 @@ function runDeferredStartupBootstrap(reason) {
     if (startupLoginStatusPromise && startupLoginStatusPromise.then) {
       startupLoginStatusPromise.then(function () {
         if (hasAnyPlatformLogin()) {
-          refreshUserPlaylists(true);
           loadHomeDiscover(true);
         }
         if (restoredPlaybackAtStartup) queueStartupAutoplayAfterHomeReveal('login-status');

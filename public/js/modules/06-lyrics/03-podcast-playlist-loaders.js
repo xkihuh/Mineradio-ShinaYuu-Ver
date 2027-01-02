@@ -2,6 +2,7 @@
 function playlistQueueSource(id) {
   var raw = String(id || '');
   if (raw.indexOf('app:') === 0) return { provider: 'app', id: raw.slice(4), requestId: raw };
+  if (/^spotify:playlist:[A-Za-z0-9]+$/.test(raw)) raw = 'spotify:' + raw.slice(17);
   if (raw.indexOf('spotify:') === 0) return { provider: 'spotify', id: raw.slice(8), requestId: raw };
   if (raw.indexOf('netease:') === 0) return { provider: 'spotify', id: raw.slice(8), requestId: 'spotify:' + raw.slice(8) };
   if (raw.indexOf('youtube:') === 0) return { provider: 'youtube', id: raw.slice(8), requestId: raw };
@@ -15,6 +16,29 @@ function playlistQueuePageSize(provider, initial) {
 }
 function playlistQueuePageUrl(source, offset, limit) {
   return playlistTracksEndpoint(source.provider, source.id, { offset: Math.max(0, offset || 0), limit: Math.max(1, limit || PLAYLIST_QUEUE_INITIAL_BATCH_SIZE) });
+}
+// A Spotify page may contain only local files, removed songs or episodes.
+// Only the provider's cursor counts these slots. Keep walking until there
+// is something to play or the provider reaches the end of the playlist.
+function playablePlaylistRows(provider, rows) {
+  return provider === 'spotify' ? rows.filter(function (track) { return track && track.playable !== false; }) : rows;
+}
+async function fetchPlaylistTrackPage(source, offset, limit, current, options, showUnavailable) {
+  options = options || { timeoutMs: 16000 };
+  var deadline = Date.now() + (options.timeoutMs || 16000);
+  for (;;) {
+    if (!current()) return null;
+    var remaining = deadline - Date.now();
+    if (remaining <= 0) throw new Error('PLAYLIST_PAGE_TIMEOUT');
+    var result = await apiJson(playlistQueuePageUrl(source, offset, limit),
+      options.signal ? options : {timeoutMs:remaining});
+    if (!current()) return null;
+    if (source.provider !== 'spotify' || !result || result.error || !result.hasMore) return result;
+    var next = Number(result.nextOffset);
+    if (!Number.isSafeInteger(next) || next <= offset) throw new Error('PLAYLIST_CURSOR_INVALID');
+    if (result.tracks && (showUnavailable ? result.tracks.length : playablePlaylistRows(source.provider, result.tracks).length)) return result;
+    offset = next;
+  }
 }
 function cancelPlaylistQueueHydration(reason) {
   var previous = queueHydrationState;
@@ -52,11 +76,13 @@ async function hydratePlaylistQueueNextPage(reason) {
   var limit = playlistQueuePageSize(state.provider, false);
   state.loading = true;
   state.pausedForBuffer = false;
-  state.promise = apiJson(playlistQueuePageUrl(source, offset, limit), { timeoutMs: 16000 }).then(function (r) {
+  state.promise = fetchPlaylistTrackPage(source, offset, limit, function () {
+    return playlistQueueHydrationValid(state, token);
+  }).then(function (r) {
     if (!playlistQueueHydrationValid(state, token)) return false;
     var rawTracks = r && r.tracks || [];
     if (r && r.error && !rawTracks.length) throw new Error(r.message || r.error);
-    var pageTracks = rawTracks.map(cloneSong);
+    var pageTracks = playablePlaylistRows(state.provider, rawTracks).map(cloneSong);
     if (state.liked) markSongsLiked(pageTracks, true);
     if (playMode === 'shuffle' && pageTracks.length > 1) shuffleArrayInPlace(pageTracks);
     if (pageTracks.length) Array.prototype.push.apply(playQueue, pageTracks);
@@ -65,7 +91,7 @@ async function hydratePlaylistQueueNextPage(reason) {
     state.nextOffset = Math.max(Number(r && r.nextOffset) || 0, offset + rawTracks.length);
     state.hasMore = !!(r && r.hasMore);
     if (!rawTracks.length || state.nextOffset <= offset) state.hasMore = false;
-    state.active = state.hasMore || (!!state.total && state.nextOffset < state.total);
+    state.active = state.hasMore || (state.provider !== 'spotify' && !!state.total && state.nextOffset < state.total);
     state.pausedForBuffer = state.active;
     safeRenderQueuePanel('playlist-queue-hydrate', { animate: false, scrollCurrent: false });
     if (!state.active) {
@@ -133,48 +159,54 @@ async function loadPlaylistIntoQueueById(id, autoplay, title, opts) {
     updateEmptyHomeVisibility();
   }
   showLoading();
-  cancelPlaylistQueueHydration('new-playlist');
   var source = playlistQueueSource(id);
-  var token = (queueHydrationState && queueHydrationState.token || 0) + 1;
-  var r = null;
-  var seedTracks = Array.isArray(opts.seedTracks) && opts.seedTracks.length ? opts.seedTracks.map(cloneSong) : [];
-  try {
-    if (!seedTracks.length) {
-      r = await apiJson(playlistQueuePageUrl(source, 0, playlistQueuePageSize(source.provider, true)), { timeoutMs: 16000 });
-      if (
-        playlistPlaybackOpts
-        && typeof playbackSelectionIntentIsActive === 'function'
-        && !playbackSelectionIntentIsActive(playlistPlaybackOpts.playbackIntentSerial)
-      ) return false;
-      seedTracks = (r && r.tracks || []).map(cloneSong);
-    } else {
-      r = {
-        playlist: opts.playlist || null,
-        tracks: seedTracks,
-        total: opts.total,
-        nextOffset: opts.nextOffset,
-        hasMore: opts.hasMore
-      };
-    }
-  } catch (e) {
-    console.warn('[PlaylistLoadFirstPage]', id, e);
-    showToast('歌单首批加载失败');
-    hideLoading();
-    return false;
+  var queueBefore = playQueue;
+  function stillSelected() {
+    return queueBefore === playQueue && (!playlistPlaybackOpts ||
+      typeof playbackSelectionIntentIsActive !== 'function' ||
+      playbackSelectionIntentIsActive(playlistPlaybackOpts.playbackIntentSerial));
   }
+  var supplied = Array.isArray(opts.seedTracks) ? opts.seedTracks : [];
+  var startIndex = Math.max(0, Number(opts.startIndex) || 0);
+  if (source.provider === 'spotify' && startIndex) {
+    startIndex = playablePlaylistRows(source.provider, supplied.slice(0, startIndex)).length;
+  }
+  var seedTracks = playablePlaylistRows(source.provider, supplied).map(cloneSong);
+  var r;
   try {
+    var restricted = source.provider === 'spotify' && opts.playlist && /^(restricted|unavailable)$/.test(opts.playlist.itemAccess);
+    if (!seedTracks.length && !restricted && (!supplied.length || opts.hasMore)) {
+      r = await fetchPlaylistTrackPage(source, supplied.length ? opts.nextOffset : 0, playlistQueuePageSize(source.provider, true), stillSelected);
+      if (!r || !stillSelected()) return false;
+      seedTracks = playablePlaylistRows(source.provider, r.tracks || []).map(cloneSong);
+    } else {
+      r = { playlist: opts.playlist, tracks: seedTracks, total: opts.total, nextOffset: opts.nextOffset, hasMore: opts.hasMore };
+    }
     if (!seedTracks.length) {
-      showToast(r && (r.message || r.error) || '歌单为空');
+      if (source.provider === 'spotify' && autoplay && r.playlist &&
+          /^(restricted|unavailable)$/.test(r.playlist.itemAccess) && !r.reauthRequired && !r.playlist.requiresReauthorization &&
+          typeof window.playSpotifyPlaylistContext === 'function') {
+        // A followed playlist may be playable by Spotify Connect even when
+        // Spotify does not grant the application access to its item list.
+        var context = 'spotify:playlist:' + source.id;
+        var result = await window.playSpotifyPlaylistContext(context,
+          Object.assign({}, r.playlist, {id:source.id, name:title || r.playlist.name}), playlistPlaybackOpts);
+        return !!(result && result.ok);
+      }
+      showToast(r.message || r.warning || r.error || '歌单为空');
       return false;
     }
+    // A failed or stale load must leave the current queue and its cursor intact.
+    cancelPlaylistQueueHydration('new-playlist');
+    var token = (queueHydrationState && queueHydrationState.token || 0) + 1;
     playQueue = seedTracks;
     var catalogPlaylist = userPlaylists.find(function (pl) {
       return normalizePlaylistProvider(pl && pl.provider) === source.provider && String(pl && pl.id || '') === String(source.id || '');
     });
     var total = Math.max(playQueue.length, Number(r && (r.total || (r.playlist && r.playlist.trackCount))) || Number(opts.total) || Number(catalogPlaylist && catalogPlaylist.trackCount) || 0);
     var nextOffset = Math.max(Number(r && r.nextOffset) || Number(opts.nextOffset) || playQueue.length, playQueue.length);
-    var hasMore = opts.hasMore != null ? !!opts.hasMore : !!(r && r.hasMore);
-    if (total > nextOffset) hasMore = true;
+    var hasMore = !!r.hasMore;
+    if (total > nextOffset && (source.provider !== 'spotify' || r.hasMore == null)) hasMore = true;
     var liked = isLikedPlaylistContext(id, title, r && r.playlist);
     if (liked) markSongsLiked(playQueue, true);
     queueHydrationState = {
@@ -197,7 +229,7 @@ async function loadPlaylistIntoQueueById(id, autoplay, title, opts) {
       warmPagesRemaining: hasMore ? 1 : 0,
       pausedForBuffer: false
     };
-    currentIdx = Math.max(0, Math.min(playQueue.length - 1, Number(opts.startIndex) || 0));
+    currentIdx = Math.max(0, Math.min(playQueue.length - 1, startIndex));
     safeRenderQueuePanel('playlist-load-first-page', { animate: true, scrollCurrent: true, deferWhenHidden: false });
     safeSwitchPlaylistTab('queue', 'playlist-load-first-page');
     safeShelfRebuild('playlist-load-first-page', true);
@@ -205,10 +237,14 @@ async function loadPlaylistIntoQueueById(id, autoplay, title, opts) {
     hideLoading();
     if (autoplay) {
       try {
-        await playQueueAt(currentIdx, playlistPlaybackOpts || userPlaybackSelectionOptions({ preserveHomeState: !!opts.preserveHomeState }));
+        var started = await playQueueAt(currentIdx, playlistPlaybackOpts || userPlaybackSelectionOptions({ preserveHomeState: !!opts.preserveHomeState }));
+        if (started === false || queueHydrationState.queueRef !== seedTracks ||
+            (playlistPlaybackOpts && typeof playbackSelectionIntentIsActive === 'function' &&
+            !playbackSelectionIntentIsActive(playlistPlaybackOpts.playbackIntentSerial))) return false;
       } catch (playErr) {
         console.warn('[PlaylistAutoplay]', id, playErr);
         showToast('歌单已载入，播放启动失败');
+        return false;
       }
     }
     forcePlaybackControlsInteractive();
@@ -223,12 +259,18 @@ async function loadPlaylistIntoQueueById(id, autoplay, title, opts) {
     }
     return true;
   } catch (e) {
+    if (playlistPlaybackOpts && typeof playbackSelectionIntentIsActive === 'function' &&
+        !playbackSelectionIntentIsActive(playlistPlaybackOpts.playbackIntentSerial)) return false;
     console.warn('[PlaylistLoadState]', id, e);
     forcePlaybackControlsInteractive();
-    showToast('歌单已载入，界面刷新失败');
+    if (e && e.spotifyPlaylistMessage) showToast(e.spotifyPlaylistMessage);
+    else if (source.provider === 'spotify' && e && e.status === 429) showToast('Spotify đang giới hạn yêu cầu. Vui lòng thử lại sau.');
+    else if (e && e.data && e.data.reauthRequired) showToast('Spotify cần cấp lại quyền đọc playlist. Hãy đăng nhập lại Spotify rồi mở lại playlist này.');
+    else showToast(playQueue === seedTracks ? '歌单已载入，界面刷新失败' : '歌单首批加载失败');
     return false;
   } finally {
-    hideLoading();
+    if (!playlistPlaybackOpts || typeof playbackSelectionIntentIsActive !== 'function' ||
+        playbackSelectionIntentIsActive(playlistPlaybackOpts.playbackIntentSerial)) hideLoading();
   }
 }
 
